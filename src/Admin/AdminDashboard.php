@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Deynekin\PhpShield\Admin;
 
+use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\RateLimiting\RateLimiterInterface;
 use Deynekin\PhpShield\RateLimiting\StrictRateLimiterInterface;
 use Deynekin\PhpShield\Storage\AdminLoginStoreInterface;
@@ -53,6 +54,7 @@ final class AdminDashboard
         private readonly ?string $clientIp = null
     ) {
         $this->config = Config::fromArray($config);
+        $this->validateTotpConfiguration();
 
         if ($session instanceof SessionInterface) {
             $this->session = $session;
@@ -374,6 +376,25 @@ final class AdminDashboard
     private function totpSecret(): string
     {
         return trim($this->config->nestedString('admin.totp_secret', ''));
+    }
+
+    private function validateTotpConfiguration(): void
+    {
+        $raw = $this->config->raw('admin.totp_secret');
+
+        if ($raw === null || $raw === '') {
+            return;
+        }
+
+        if (!is_string($raw)) {
+            throw new ConfigurationException("Configuration key 'admin.totp_secret' must be a string.");
+        }
+
+        $secret = trim($raw);
+
+        if ($secret !== '') {
+            Totp::assertValidSecret($secret);
+        }
     }
 
     private function consumeLoginAttempt(): bool

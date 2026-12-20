@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Deynekin\PhpShield\Tests;
 
 use Deynekin\PhpShield\Admin\AdminDashboard;
+use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\Support\Totp;
 use Deynekin\PhpShield\Tests\Support\FakeRateLimiter;
 use Deynekin\PhpShield\Tests\Support\FakeSession;
@@ -217,6 +218,28 @@ class AdminDashboardTest extends TestCase
         $this->assertFalse($dashboard->authenticate('admin', 'wrong password', $code));
         $this->assertNull($this->store->lastUsedTotpCounter($secret));
         $this->assertTrue($dashboard->authenticate('admin', 'correct horse', $code));
+    }
+
+    public function testInvalidTotpSecretFailsAtConstruction(): void
+    {
+        $this->expectException(ConfigurationException::class);
+
+        new AdminDashboard(
+            $this->store,
+            $this->dashboardConfig(['admin' => $this->adminConfig(['totp_secret' => 'not-base32!'])]),
+            $this->session
+        );
+    }
+
+    public function testTooShortTotpSecretFailsAtConstruction(): void
+    {
+        $this->expectException(ConfigurationException::class);
+
+        new AdminDashboard(
+            $this->store,
+            $this->dashboardConfig(['admin' => $this->adminConfig(['totp_secret' => 'ABCDEFGHIJKLMNOP'])]),
+            $this->session
+        );
     }
 
     public function testLoginRateLimitIsAppliedByIp(): void

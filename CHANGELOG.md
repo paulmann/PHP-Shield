@@ -14,6 +14,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 - **V-03** — TOTP time-steps are single-use. The highest accepted counter is claimed atomically in `php_shield_totp_counters` (session fallback for custom block stores); replayed codes are rejected even in a fresh session, while the next counter is accepted.
 - **V-04** — `X-Real-IP` is used only as a fallback when `X-Forwarded-For` is absent; the resolver documentation now requires edge proxies to overwrite both forwarding headers.
 - **V-05** — `PHP_SHIELD_CONFIG` is resolved through `realpath()` and must stay inside the project (or inside the operator-set `PHP_SHIELD_CONFIG_DIR`); rejected overrides fail loudly instead of loading an arbitrary PHP file.
+- **V-06** — a non-empty `admin.totp_secret` is validated at construction: it must be proper base32 and decode to at least 16 bytes (RFC 4226), otherwise `ConfigurationException` is thrown instead of silently denying every login.
 
 ## [2.2.0] - 2026-12-20
 

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Deynekin\PhpShield\Support;
 
+use Deynekin\PhpShield\Exception\ConfigurationException;
+
 /**
  * RFC 6238 TOTP (SHA-1, 30-second period, 6 digits) for optional admin 2FA.
  */
@@ -69,6 +71,26 @@ final class Totp
         return self::hotp($key, intdiv($now ?? time(), self::PERIOD));
     }
 
+    /**
+     * A configured TOTP secret must be valid base32 and decode to at least
+     * 16 bytes (128 bits), the minimum recommended by RFC 4226 §4.6.
+     */
+    public static function isValidSecret(string $secret): bool
+    {
+        $key = self::base32Decode($secret);
+
+        return $key !== null && strlen($key) >= 16;
+    }
+
+    public static function assertValidSecret(string $secret): void
+    {
+        if (!self::isValidSecret($secret)) {
+            throw new ConfigurationException(
+                "Configuration key 'admin.totp_secret' must be valid base32 that decodes to at least 16 bytes."
+            );
+        }
+    }
+
     private static function hotp(string $key, int $counter): string
     {
         $binary = pack('N2', ($counter >> 32) & 0xffffffff, $counter & 0xffffffff);
@@ -87,7 +109,13 @@ final class Totp
 
     private static function base32Decode(string $secret): ?string
     {
-        $clean = strtoupper(preg_replace('/[\s=]+/', '', $secret) ?? '');
+        $normalized = strtoupper(preg_replace('/\s+/', '', $secret) ?? '');
+
+        if ($normalized === '' || preg_match('/^[A-Z2-7]+=*$/', $normalized) !== 1) {
+            return null;
+        }
+
+        $clean = rtrim($normalized, '=');
 
         if ($clean === '') {
             return null;

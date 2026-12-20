@@ -8,6 +8,7 @@ use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\Ip\CidrMatcher;
 use Deynekin\PhpShield\Ip\IpResolver;
 use Deynekin\PhpShield\Support\Config;
+use Deynekin\PhpShield\Support\Totp;
 
 /**
  * IP allowlist for the admin dashboard.
@@ -35,10 +36,30 @@ final class AdminAccess
     {
         $this->config = Config::fromArray($config);
         $this->resolver = $resolver ?? new IpResolver($this->config->stringList('trusted_proxies'));
+        $this->validateTotpConfiguration();
 
         // Validate the allowlist eagerly so a typo fails loudly instead of
         // producing a panel that silently denies every address.
         $this->allowedIps();
+    }
+
+    private function validateTotpConfiguration(): void
+    {
+        $raw = $this->config->raw('admin.totp_secret');
+
+        if ($raw === null || $raw === '') {
+            return;
+        }
+
+        if (!is_string($raw)) {
+            throw new ConfigurationException("Configuration key 'admin.totp_secret' must be a string.");
+        }
+
+        $secret = trim($raw);
+
+        if ($secret !== '') {
+            Totp::assertValidSecret($secret);
+        }
     }
 
     /**
