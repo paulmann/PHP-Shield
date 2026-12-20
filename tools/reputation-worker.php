@@ -65,23 +65,35 @@ foreach (array_slice($argv, 1) as $argument) {
     }
 }
 
-if (!class_exists(mysqli::class)) {
-    fwrite(STDERR, "The mysqli extension is required for the reputation worker.\n");
-    exit(2);
-}
-
 $dbHost = getenv('DB_HOST');
 $dbUser = getenv('DB_USER');
 $dbPass = getenv('DB_PASS');
 $dbName = getenv('DB_NAME');
 
-try {
-    $mysqli = new mysqli(
-        is_string($dbHost) && $dbHost !== '' ? $dbHost : '127.0.0.1',
-        is_string($dbUser) && $dbUser !== '' ? $dbUser : 'root',
-        is_string($dbPass) ? $dbPass : '',
-        is_string($dbName) && $dbName !== '' ? $dbName : 'php_shield'
+$missing = [];
+
+foreach (['DB_HOST' => $dbHost, 'DB_USER' => $dbUser, 'DB_PASS' => $dbPass, 'DB_NAME' => $dbName] as $name => $value) {
+    if (!is_string($value) || $value === '') {
+        $missing[] = $name;
+    }
+}
+
+if ($missing !== []) {
+    fwrite(
+        STDERR,
+        'Missing required environment variables: ' . implode(', ', $missing)
+        . ". DB_HOST, DB_USER, DB_PASS and DB_NAME are required; there is no root/empty-password fallback.\n"
     );
+    exit(2);
+}
+
+if (!class_exists(mysqli::class)) {
+    fwrite(STDERR, "The mysqli extension is required for the reputation worker.\n");
+    exit(2);
+}
+
+try {
+    $mysqli = new mysqli($dbHost, $dbUser, $dbPass, $dbName);
 } catch (mysqli_sql_exception $exception) {
     fwrite(STDERR, 'Database connection failed (error code ' . $exception->getCode() . ").\n");
     exit(2);
