@@ -87,6 +87,15 @@ CREATE TABLE IF NOT EXISTS php_shield_ip_reputation (
 --       ADD COLUMN severity ENUM('low','medium','high','critical') NOT NULL DEFAULT 'medium'
 --       AFTER block_type;
 
+-- Upgrade note (V-11, 2.2.1): IpResolver now canonicalizes valid IPv6 and
+-- stores IPv4-mapped IPv6 ("::ffff:1.2.3.4") as plain IPv4 "1.2.3.4".
+-- Existing rows keep the old spelling and will not match the new key. Review
+-- active blocks before upgrading:
+--   SELECT ip_address, expires_at FROM php_shield_ip_blocks
+--    WHERE LOWER(ip_address) LIKE '::ffff:%';
+-- Re-add/merge such blocks under the dotted IPv4 key, then remove the old row.
+-- Historical incident rows may stay as recorded under the old address.
+
 -- Maintenance, to be scheduled (cron / event scheduler):
 --   DELETE FROM php_shield_rate_counters WHERE window_start < UNIX_TIMESTAMP(NOW()) - 172800;
 --   DELETE FROM php_shield_ip_blocks WHERE block_type = 'temporary' AND expires_at <= NOW();

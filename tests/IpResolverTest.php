@@ -76,6 +76,26 @@ class IpResolverTest extends TestCase
         $this->assertSame('fe80::1', $resolver->resolve($server));
     }
 
+    public function testIpv4MappedIpv6SharesTheIpv4StorageKey(): void
+    {
+        $resolver = new IpResolver([]);
+
+        $this->assertSame('203.0.113.5', $resolver->resolve(['REMOTE_ADDR' => '::ffff:203.0.113.5']));
+        $this->assertSame('203.0.113.5', $resolver->resolve(['REMOTE_ADDR' => '::ffff:cb00:7105']));
+        $this->assertSame('2001:db8::1', $resolver->resolve(['REMOTE_ADDR' => '2001:0DB8:0:0::1']));
+    }
+
+    public function testMappedTrustedProxyAddressIsNormalizedBeforeMatching(): void
+    {
+        $resolver = new IpResolver(['10.0.0.0/8']);
+        $server = [
+            'REMOTE_ADDR' => '::ffff:10.0.0.5',
+            'HTTP_X_FORWARDED_FOR' => '203.0.113.44',
+        ];
+
+        $this->assertSame('203.0.113.44', $resolver->resolve($server));
+    }
+
     public function testIgnoresSpoofedLeftmostForwardedEntry(): void
     {
         // This is the classic spoof: the client prepends a "trusted" address and

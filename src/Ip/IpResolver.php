@@ -158,6 +158,24 @@ class IpResolver
             $ip = $matches['address'];
         }
 
-        return $ip;
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            return $ip;
+        }
+
+        $packed = @inet_pton($ip);
+
+        if ($packed === false) {
+            return $ip;
+        }
+
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
+            $mapped = @inet_ntop(substr($packed, 12));
+
+            return $mapped !== false ? $mapped : $ip;
+        }
+
+        $canonical = @inet_ntop($packed);
+
+        return $canonical !== false ? $canonical : $ip;
     }
 }
