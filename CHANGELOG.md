@@ -22,6 +22,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 - **V-11** — `IpResolver::normalize()` canonicalizes addresses via `inet_ntop(inet_pton())` and maps IPv4-mapped IPv6 (`::ffff:1.2.3.4`) to plain IPv4 (`1.2.3.4`), so both forms share one block/incident key. Migration note for existing rows is in `migrations/schema.sql`.
 - **V-12** — the MySQL rate limiter now uses weighted two-bucket sliding windows (one row per key/window bucket) and Redis updates the window hash and TTL atomically in one Lua script, removing the boundary burst and the `INCR`/`EXPIRE` race. Both keep their fail-open `allow()` and fail-closed `allowStrict()` paths.
 - **V-13** — the reputation worker now requires explicit non-empty `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME`; the `root`/empty-password/host/database fallbacks are gone and missing variables exit with code 2 before connecting.
+- **V-14** — `trusted_ips` is validated at construction: invalid entries, bare `0.0.0.0`/`::` and catch-all `/0` ranges now raise `ConfigurationException` instead of silently bypassing every check.
 
 ## [2.2.0] - 2026-12-20
 

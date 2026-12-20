@@ -67,7 +67,8 @@ return [
     'auto_migrate' => true,
 
     // Loopback only by default. Add your office/monitoring ranges explicitly:
-    // every address listed here bypasses all checks.
+    // every address listed here bypasses all checks. Invalid entries and
+    // catch-all ranges (0.0.0.0, 0.0.0.0/0, ::/0) are rejected at construction.
     'trusted_ips' => [
         '127.0.0.1',
         '::1'
