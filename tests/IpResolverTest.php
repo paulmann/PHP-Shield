@@ -46,6 +46,29 @@ class IpResolverTest extends TestCase
         $this->assertSame('203.0.113.42', $resolver->resolve($server));
     }
 
+    public function testXRealIpIsIgnoredWhenRemoteAddrIsNotATrustedProxy(): void
+    {
+        $resolver = new IpResolver(['10.0.0.0/8']);
+        $server = [
+            'REMOTE_ADDR' => '203.0.113.5',
+            'HTTP_X_REAL_IP' => '127.0.0.1',
+        ];
+
+        $this->assertSame('203.0.113.5', $resolver->resolve($server));
+    }
+
+    public function testXRealIpIsIgnoredWhenForwardedForIsPresent(): void
+    {
+        $resolver = new IpResolver(['10.0.0.0/8']);
+        $server = [
+            'REMOTE_ADDR' => '10.0.0.5',
+            'HTTP_X_FORWARDED_FOR' => '203.0.113.44',
+            'HTTP_X_REAL_IP' => '127.0.0.1',
+        ];
+
+        $this->assertSame('203.0.113.44', $resolver->resolve($server));
+    }
+
     public function testStripsIpv6ZoneId(): void
     {
         $resolver = new IpResolver([]);

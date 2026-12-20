@@ -13,6 +13,9 @@ use Deynekin\PhpShield\Exception\ConfigurationException;
  * trusted proxy, and the chain is walked from right to left: entries appended
  * by our own proxies are trustworthy, anything further left is client supplied.
  * Reading the left-most entry instead would let any client choose its own IP.
+ *
+ * X-Real-IP is a fallback used only when X-Forwarded-For is absent. An edge
+ * proxy must overwrite (not append or pass through) both headers.
  */
 class IpResolver
 {
@@ -58,13 +61,7 @@ class IpResolver
             return $this->resolveForwardedChain($chain, $remoteAddr);
         }
 
-        $realIp = $this->normalize($this->read($server, self::HEADER_REAL_IP));
-
-        if (filter_var($realIp, FILTER_VALIDATE_IP) !== false) {
-            return $realIp;
-        }
-
-        return $this->asValidIp($remoteAddr);
+        return $this->realIpFallback($server) ?? $this->asValidIp($remoteAddr);
     }
 
     /**
@@ -130,6 +127,16 @@ class IpResolver
     private function isTrustedProxy(string $ip): bool
     {
         return $this->trustedProxies !== [] && CidrMatcher::isTrusted($ip, $this->trustedProxies);
+    }
+
+    /**
+     * @param array<string, mixed> $server
+     */
+    private function realIpFallback(array $server): ?string
+    {
+        $realIp = $this->normalize($this->read($server, self::HEADER_REAL_IP));
+
+        return filter_var($realIp, FILTER_VALIDATE_IP) !== false ? $realIp : null;
     }
 
     private function asValidIp(string $ip): string
