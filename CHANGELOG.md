@@ -16,6 +16,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 - **V-05** — `PHP_SHIELD_CONFIG` is resolved through `realpath()` and must stay inside the project (or inside the operator-set `PHP_SHIELD_CONFIG_DIR`); rejected overrides fail loudly instead of loading an arbitrary PHP file.
 - **V-06** — a non-empty `admin.totp_secret` is validated at construction: it must be proper base32 and decode to at least 16 bytes (RFC 4226), otherwise `ConfigurationException` is thrown instead of silently denying every login.
 - **V-07** — candidate decoding now has a total-bytes budget of four times the input alongside the 24-step cap; identical/NUL-only variants are not re-enqueued, bounding CPU work on pathological multi-encoded payloads.
+- **V-08** — decision `findings` no longer expose matched rule names by default: callers receive `security_policy_violation`, while the detailed names stay in the incident journal. Set the new `expose_findings` option to `true` to restore the old response shape.
 
 ## [2.2.0] - 2026-12-20
 

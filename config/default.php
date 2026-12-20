@@ -39,6 +39,11 @@ return [
     'challenge_threshold' => 30,
     'suspicious_threshold' => 20, // journaled once per 10 minutes, never blocked
 
+    // Include matched rule names (e.g. xss, sql_injection) in the decision's
+    // findings array returned to callers. Off by default: detailed names stay
+    // in the incident journal, while callers get a generic reason.
+    'expose_findings' => false,
+
     // Journal throttle for repeated monitor/flag findings from one address.
     'incident_throttle_seconds' => 600,
 

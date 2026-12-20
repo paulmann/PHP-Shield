@@ -30,6 +30,8 @@ use Deynekin\PhpShield\ThreatIntel\ReputationChecker;
  */
 final class Shield
 {
+    private const GENERIC_FINDING = 'security_policy_violation';
+
     private const REQUEST_URI_FIELD = '__request_uri';
 
     private const RAW_BODY_FIELD = '__raw_body';
@@ -329,7 +331,7 @@ final class Shield
                 'ip_reputation',
                 'This address has a bad reputation.',
                 $score,
-                ['ip_reputation:' . $reputation->provider]
+                $this->publicFindings(['ip_reputation:' . $reputation->provider])
             );
         }
 
@@ -413,12 +415,12 @@ final class Shield
             }
 
             if ($mode === 'challenge') {
-                return self::deny(403, 'challenge_required', 'Additional verification is required.', $score, $findings);
+                return self::deny(403, 'challenge_required', 'Additional verification is required.', $score, $this->publicFindings($findings));
             }
 
             $this->middleware->blockIp($ip, "Threat detected (score: {$score})", $severity);
 
-            return self::deny(403, 'threat_detected', 'The request matches a security rule.', $score, $findings);
+            return self::deny(403, 'threat_detected', 'The request matches a security rule.', $score, $this->publicFindings($findings));
         }
 
         if ($mode === 'challenge' && $score >= $challengeThreshold) {
@@ -433,7 +435,7 @@ final class Shield
                 );
             }
 
-            return self::deny(403, 'challenge_required', 'Additional verification is required.', $score, $findings);
+            return self::deny(403, 'challenge_required', 'Additional verification is required.', $score, $this->publicFindings($findings));
         }
 
         // Suspicious but below the threshold: journal once per address per
@@ -491,7 +493,7 @@ final class Shield
 
                 $this->middleware->blockIp($ip, 'Suspicious User-Agent', SecurityMiddleware::SEVERITY_MEDIUM);
 
-                return self::deny(403, 'suspicious_user_agent', 'The client signature is not allowed.', 0, ['suspicious_header']);
+                return self::deny(403, 'suspicious_user_agent', 'The client signature is not allowed.', 0, $this->publicFindings(['suspicious_header']));
             }
         }
 
@@ -767,5 +769,21 @@ final class Shield
     private function score(string $path, int $default): int
     {
         return max(0, min(100, $this->config->nestedInt($path, $default)));
+    }
+
+    /**
+     * Rule names are for the incident journal. Callers get a generic reason
+     * unless expose_findings is explicitly enabled.
+     *
+     * @param list<string> $findings
+     * @return list<string>
+     */
+    private function publicFindings(array $findings): array
+    {
+        if ($findings === [] || $this->config->bool('expose_findings', false)) {
+            return $findings;
+        }
+
+        return [self::GENERIC_FINDING];
     }
 }

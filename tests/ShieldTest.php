@@ -41,6 +41,19 @@ class ShieldTest extends TestCase
         $this->assertSame([], $this->store->incidents);
     }
 
+    public function testFindingsAreGenericByDefaultButDetailedInTheJournal(): void
+    {
+        $decision = $this->shield(['expose_findings' => false])->inspect(
+            ['q' => '<script>alert(1)</script>'],
+            ['REMOTE_ADDR' => '203.0.113.5']
+        );
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertSame(['security_policy_violation'], $decision['findings']);
+        $this->assertStringNotContainsString('xss', implode(',', $decision['findings']));
+        $this->assertStringContainsString('xss', $this->store->incidents[0]['description']);
+    }
+
     public function testIncidentContextKeepsResolvedIpAndRawRemoteAddr(): void
     {
         $decision = $this->shield([
@@ -340,6 +353,7 @@ class ShieldTest extends TestCase
             'block_threshold' => 50,
             'challenge_threshold' => 30,
             'suspicious_threshold' => 20,
+            'expose_findings' => true,
             'block_duration' => 3600,
             'rate_limit_block_duration' => 300,
             'max_failed_attempts' => 25,
