@@ -126,7 +126,7 @@ final class Shield
         }
 
         if ($this->config->bool('enable_content_scanning', true)) {
-            $scanData = $this->appendRawBody($this->scanPayload($requestData, $server), $rawBody);
+            $scanData = $this->appendRawBody($this->scanPayload($requestData, $server), $rawBody, $server);
             $threats = $this->scanData($scanData);
             $decision = $this->judgeThreats($threats, $ip, $mode, $userId, $requestData, $server);
 
@@ -666,25 +666,25 @@ final class Shield
 
     /**
      * @param array<string, mixed> $data
+     * @param array<string, mixed> $server
      * @return array<string, mixed>
      */
-    private function appendRawBody(array $data, ?string $rawBody): array
+    private function appendRawBody(array $data, ?string $rawBody, array $server): array
     {
         if (!$this->config->bool('scan_raw_body', true)) {
             return $data;
         }
 
+        $maxBytes = max(1, $this->config->nonNegativeInt('max_body_scan_bytes', 65536));
         $body = $rawBody;
 
-        if ($body === null && PHP_SAPI !== 'cli') {
+        if ($body === null && PHP_SAPI !== 'cli' && $this->shouldReadRequestBody($server, $maxBytes)) {
             $body = $this->readRequestBody();
         }
 
         if (!is_string($body) || $body === '') {
             return $data;
         }
-
-        $maxBytes = max(1, $this->config->nonNegativeInt('max_body_scan_bytes', 65536));
 
         if (strlen($body) > $maxBytes) {
             $body = substr($body, 0, $maxBytes);
@@ -703,6 +703,43 @@ final class Shield
         }
 
         return $data;
+    }
+
+    /**
+     * A declared Content-Length above the scan limit lets us skip reading the
+     * stream altogether; the tail beyond the limit is not scanned by design.
+     *
+     * @param array<string, mixed> $server
+     */
+    private function shouldReadRequestBody(array $server, int $maxBytes): bool
+    {
+        $declared = $server['CONTENT_LENGTH'] ?? $server['HTTP_CONTENT_LENGTH'] ?? null;
+
+        if (is_int($declared)) {
+            $declared = (string) $declared;
+        }
+
+        if (!is_string($declared) || trim($declared) === '') {
+            return true;
+        }
+
+        $declared = trim($declared);
+
+        if (preg_match('/^\d+$/', $declared) !== 1) {
+            return true;
+        }
+
+        $digits = ltrim($declared, '0');
+
+        if ($digits === '') {
+            return true;
+        }
+
+        if (strlen($digits) > 18) {
+            return false;
+        }
+
+        return (int) $digits <= $maxBytes;
     }
 
     private function readRequestBody(): ?string
