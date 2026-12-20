@@ -39,7 +39,7 @@ class SqlInjectionRule extends AbstractRule
             '/\bINFORMATION_SCHEMA\b/i' => 45,
             '/\b(?:CHAR|CHR|CONCAT)\s*\(/i' => 25,
             '/\b0x[0-9a-f]{4,}\b/i' => 25,
-            '/\bCASE\s+WHEN\b[^;]{0,80}\bTHEN\b/i' => 25,
+            '/\bCASE\s+WHEN\b(?:(?!\bTHEN\b)[^;]){0,80}+\bTHEN\b/i' => 25,
             '/[\'"]\s*(?:--|#|\/\*)/' => 35,
             '/\b(?:HAVING|ORDER\s+BY)\s+\d+\s*(?:--|#|\/\*|,|$)/i' => 25,
         ];

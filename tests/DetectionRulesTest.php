@@ -157,6 +157,28 @@ class DetectionRulesTest extends TestCase
         $this->assertFalse($rule->check('Use CASE WHEN for conditional expressions', 'comment')['matched']);
     }
 
+    public function testSqlCaseWhenPatternDoesNotBacktrackOnLongTail(): void
+    {
+        $rule = new SqlInjectionRule();
+        $value = 'CASE WHEN ' . str_repeat('x', 60000);
+        $startedAt = microtime(true);
+        $result = $rule->check($value, 'comment');
+        $elapsed = microtime(true) - $startedAt;
+
+        $this->assertFalse($result['matched']);
+        $this->assertSame(PREG_NO_ERROR, preg_last_error());
+        $this->assertLessThan(0.5, $elapsed);
+    }
+
+    public function testSqlCaseWhenPatternStillMatches(): void
+    {
+        $rule = new SqlInjectionRule();
+
+        $this->assertTrue($rule->check('CASE WHEN 1=1 THEN 2 END', 'q')['matched']);
+        $this->assertTrue($rule->check('CASE WHEN ' . str_repeat('x', 60) . ' THEN ok', 'q')['matched']);
+        $this->assertFalse($rule->check('CASE WHEN ' . str_repeat('x', 81) . ' THEN ok', 'q')['matched']);
+    }
+
     public function testXssDetectsModernEventHandlersAndDangerousUris(): void
     {
         $rule = new XssRule();
