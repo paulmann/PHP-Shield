@@ -5,11 +5,19 @@ declare(strict_types=1);
 namespace Deynekin\PhpShield\Tests;
 
 use Deynekin\PhpShield\Detection\CommandInjectionRule;
+use Deynekin\PhpShield\Detection\DeserializationRule;
 use Deynekin\PhpShield\Detection\FileInclusionRule;
+use Deynekin\PhpShield\Detection\HeaderInjectionRule;
+use Deynekin\PhpShield\Detection\NoSqlInjectionRule;
 use Deynekin\PhpShield\Detection\PathTraversalRule;
+use Deynekin\PhpShield\Detection\ProbePathRule;
 use Deynekin\PhpShield\Detection\SqlInjectionRule;
+use Deynekin\PhpShield\Detection\SsrfRule;
+use Deynekin\PhpShield\Detection\SstiRule;
 use Deynekin\PhpShield\Detection\SuspiciousHeaderRule;
+use Deynekin\PhpShield\Detection\WebshellRule;
 use Deynekin\PhpShield\Detection\XssRule;
+use Deynekin\PhpShield\Detection\XxeRule;
 use PHPUnit\Framework\TestCase;
 
 class DetectionRulesTest extends TestCase
@@ -245,5 +253,47 @@ class DetectionRulesTest extends TestCase
 
         $this->assertTrue($rule->check('Mozilla/5.0 (compatible; Nuclei)', 'User-Agent')['matched']);
         $this->assertTrue($rule->check('ffuf/2.1.0', 'User-Agent')['matched']);
+    }
+
+    public function testAdditionalInjectionRulesDetectAndIgnoreBenignText(): void
+    {
+        $xxe = new XxeRule();
+        $this->assertTrue($xxe->check('<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>', 'xml')['matched']);
+        $this->assertFalse($xxe->check('<!DOCTYPE html><html><body>ok</body></html>', 'xml')['matched']);
+
+        $ssti = new SstiRule();
+        $this->assertTrue($ssti->check('{{ config.__class__.__mro__ }}', 'q')['matched']);
+        $this->assertTrue($ssti->check('{{7*7}}', 'q')['matched']);
+        $this->assertFalse($ssti->check('Hello {{ user.name }}', 'q')['matched']);
+
+        $nosql = new NoSqlInjectionRule();
+        $this->assertTrue($nosql->check('username[$ne]=admin', 'q')['matched']);
+        $this->assertTrue($nosql->check('{"$where":"sleep(1000)"}', 'q')['matched']);
+        $this->assertFalse($nosql->check('price $10', 'q')['matched']);
+
+        $deserialization = new DeserializationRule();
+        $this->assertTrue($deserialization->check('O:8:"stdClass":1:{s:1:"a";s:1:"b";}', 'q')['matched']);
+        $this->assertTrue($deserialization->check('a:2:{s:1:"a";i:1;}', 'q')['matched']);
+        $this->assertFalse($deserialization->check('Object serialization is documented', 'q')['matched']);
+
+        $webshell = new WebshellRule();
+        $this->assertTrue($webshell->check('<?php eval(base64_decode($_POST["x"])); ?>', 'body')['matched']);
+        $this->assertTrue($webshell->check('<?php system($_GET["cmd"]); ?>', 'body')['matched']);
+        $this->assertFalse($webshell->check('<?php echo "hello"; ?>', 'body')['matched']);
+
+        $header = new HeaderInjectionRule();
+        $this->assertTrue($header->check("value\r\nSet-Cookie: evil=1", 'header')['matched']);
+        $this->assertTrue($header->check('next=%0d%0aLocation%3a%20http://evil', 'q')['matched']);
+        $this->assertFalse($header->check("line1\nline2", 'q')['matched']);
+
+        $ssrf = new SsrfRule();
+        $this->assertTrue($ssrf->check('http://169.254.169.254/latest/meta-data/', 'url')['matched']);
+        $this->assertTrue($ssrf->check('gopher://127.0.0.1:6379/_INFO', 'url')['matched']);
+        $this->assertFalse($ssrf->check('https://example.com/path', 'url')['matched']);
+
+        $probe = new ProbePathRule();
+        $this->assertTrue($probe->check('/.env', 'path')['matched']);
+        $this->assertTrue($probe->check('/wp-admin/install.php', 'path')['matched']);
+        $this->assertFalse($probe->check('/api/v1/users', 'path')['matched']);
     }
 }

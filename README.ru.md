@@ -7,9 +7,9 @@
 [English](README.md) · **Русский** · [Deutsch](README.de.md) · [Español](README.es.md) · [中文](README.zh.md) · [हिन्दी](README.hi.md)
 
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
-[![PHP Version](https://img.shields.io/badge/php-8.1--8.5-blue)](https://php.net)
+[![PHP Version](https://img.shields.io/badge/php-8.5.14%2B-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-184-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-277-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
@@ -51,7 +51,7 @@
 
 Два правила определяют каждое решение:
 
-- **Одна находка никогда никого не блокирует.** Баллы накапливаются, и блокирует только сумма выше `block_threshold`. О постоянной блокировке решает оператор, а не регулярное выражение.
+- **Одна находка никогда не приводит к постоянной блокировке.** Баллы правил накапливаются, и блокировка наступает при сумме выше `block_threshold`; сигнатуры высокой уверенности могут превысить порог сами и вызвать временную блокировку. О постоянной блокировке решает оператор, а не регулярное выражение.
 - **Ничто не переходит в закрытое состояние при сбое инфраструктуры.** Недоступность базы данных или API означает «нет данных», а не «запретить» — см. [ADR-006](docs/adr.md).
 
 Чем щит **не** является: заменой подготовленных выражений, экранирования вывода, CSP, аутентификации или безопасности сессий. Он выигрывает время и даёт наблюдаемость; дефекты приложения он не исправляет.
@@ -80,7 +80,7 @@ flowchart TD
     SCORED -->|block_score и выше| BLOCK3["блокировка и инцидент"]
     BLOCK3 --> DENY403C["403 ip_reputation"]
     SCORED -->|flag_score и выше| JOURNAL1["только журнал"]
-    JOURNAL1 --> SCAN["проверка данных: 6 правил по GET, POST, REQUEST_URI"]
+    JOURNAL1 --> SCAN["проверка данных: 14 правил по GET, POST, REQUEST_URI"]
     SCORED -->|ниже, нет данных или сбой| SCAN
     SCAN --> FINDING{"оценка"}
     FINDING -->|режим block, порог достигнут| BLOCK4["журнал и блокировка"]
@@ -112,8 +112,8 @@ flowchart TD
 
 ## Требования
 
-- PHP 8.1 – 8.5, `ext-json`, `ext-mbstring`
-- Опционально: `ext-mysqli` (хранилище MySQL, админка), `ext-redis` (лимитер Redis), `ext-curl` (репутация IP)
+- PHP 8.5.14+, `ext-json`, `ext-mbstring`
+- Опционально: `ext-mysqli` (хранилище MySQL, админка), `ext-redis` (лимитер Redis), `ext-curl` (репутация IP и проверка паролей на утечки)
 
 ## Установка
 
@@ -171,15 +171,13 @@ $shield = ShieldFactory::createWithComponents(
 ]
 ```
 
-Причины: `ip_blocked`, `too_many_failures`, `rate_limited`, `ip_reputation`, `threat_detected`, `challenge_required`, `suspicious_user_agent`.
+Причины: `ip_blocked`, `too_many_failures`, `rate_limited`, `ip_reputation`, `threat_detected`, `challenge_required`, `suspicious_user_agent`, `spoofed_crawler`.
 
-Порядок проверок фиксирован и намеренен: главный переключатель → доверенный адрес (никогда не блокируется, никогда не учитывается) → активная блокировка → счётчик неудачных попыток → ограничения частоты → репутация IP → сканирование параметров → сканирование заголовков → пропуск.
+Порядок проверок фиксирован и намеренен: главный переключатель → доверенный адрес (никогда не блокируется, никогда не учитывается) → активная блокировка → проверка краулеров (если включена) → счётчик неудачных попыток → ограничения частоты → репутация IP → проверка whitelisted_paths → сканирование параметров → сканирование заголовков → пропуск.
 
 Если нужно только логическое значение, вызовите `isRequestAllowed()` с теми же аргументами.
 
-# README i18n ru — run 78725121 participant 4
-
-## IP reputation: AbuseIPDB.com and AbuseIPDB.ru
+## Репутация IP: AbuseIPDB.com и AbuseIPDB.ru
 
 Оба сервиса реализуют один и тот же контракт API v2 (`/check`, заголовок `Key:`, идентичные конверты), поэтому один клиент обслуживает оба, а проверяющий обращается к ним по очереди.
 
@@ -229,7 +227,7 @@ php tools/live-abuseipdb.php 8.8.8.8
 - воркер соблюдает `per_run`, поэтому дневная квота расходуется постепенно, а не одним всплеском;
 - неудачный поиск остаётся в очереди с задержкой `retry_after` — сбой API не может раскрутить воркер;
 - первый визит нового адреса никогда не задерживается и не блокируется *из-за* AbuseIPDB: слой репутации подтверждает или снимает его на следующем запросе (ADR-010);
-- побеждает первый провайдер, который ответил; если он失敗ил, пробуется следующий;
+- побеждает первый провайдер, который ответил; если он упал, пробуется следующий;
 - `429` никогда не повторяется внутри процесса: объявленное окно соблюдается для всех последующих поисков;
 - после `circuit_breaker.failures` подряд идущих ошибок провайдер пропускается на `cooldown` секунд;
 - ответ `null`, таймаут или ошибка квоты никогда не блокируют запрос;
@@ -245,8 +243,18 @@ php tools/live-abuseipdb.php 8.8.8.8
 | `path_traversal` | путь | 60–95 | повторяющиеся `../`, `/etc/passwd`, `.ssh`, `/proc/self`, закодированный обход, `.htaccess` |
 | `file_inclusion` | включение | 60–90 | удалённые включения, обёртки `php://`, `data://`, `expect://`, `phar://`, `zip://` |
 | `suspicious_header` | заголовки | 60–70 | User-Agent сканеров (sqlmap, nikto, nmap, nuclei, ffuf, …) |
+| `xxe` | инъекция | 55–75 | XML external entities (`<!ENTITY`, `SYSTEM "file://…"`) |
+| `ssti` | инъекция | 35–75 | шаблонная инъекция (`{{7*7}}`, цепочки `__class__`, `{% include %}`) |
+| `nosql_injection` | инъекция | 45–55 | операторы `$ne`/`$where`, JSON-пейлоады, `__proto__` |
+| `deserialization` | инъекция | 55–80 | PHP-сериализация, Java-потоки, классы gadget-цепочек |
+| `webshell` | webshell | 70–85 | имена webshell, `eval(base64_decode())`, исполнение суперглобалов |
+| `header_injection` | заголовки | 55–70 | CRLF/`%0d%0a`-разделение заголовков |
+| `ssrf` | ssrf | 55–75 | cloud metadata, `gopher://`/`dict://`, приватные URL |
+| `probe_path` | probe | 25–60 | `/.env`, `/.git/`, `wp-admin`, phpMyAdmin, дампы/бэкапы |
 
 Значения сканируются как есть и после до трёх проходов декодирования (URL-декодирование, `stripslashes`, HTML-сущности, удаление NUL), а также имена параметров, сырой `REQUEST_URI`, сырое тело/JSON (до `max_body_scan_bytes`) и заголовки из `scan_headers`. По каждому правилу и полю фиксируется одна находка, поэтому дважды закодированная нагрузка не может завысить свой балл.
+
+Дополнительные слои — блокировка стран GeoIP, подписываемый внешний фид правил, FCrDNS-проверка краулеров, SSRF-защита исходящего транспорта, помощники Argon2id и проверки утекших паролей, а также read-only сканер malware — описаны в [Additional protections](https://github.com/paulmann/PHP-Shield/wiki/16-Additional-Protections).
 
 ### Свои правила
 
@@ -375,7 +383,7 @@ src/
 ## Тестирование
 
 ```bash
-composer test          # PHPUnit, 222 tests, no database needed
+composer test          # PHPUnit, 277 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
@@ -386,7 +394,7 @@ MYSQL_PWD=... php -d extension=mysqli tools/db-selftest.php php_shield_test
 ABUSEIPDB_API_KEY=[redacted] php tools/live-abuseipdb.php 8.8.8.8
 ```
 
-CI прогоняет PHP 8.1 – 8.5, PHPUnit, PHPStan уровня max, стандарт кодирования и проверку синтаксиса каждого PHP-файла.
+CI прогоняет PHP 8.5.14, PHPUnit, PHPStan уровня max, стандарт кодирования и проверку синтаксиса каждого PHP-файла.
 
 ## Чек-лист для продакшена
 

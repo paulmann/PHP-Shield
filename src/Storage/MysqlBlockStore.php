@@ -19,8 +19,6 @@ use Deynekin\PhpShield\Support\PayloadRedactor;
  */
 class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterface, MaintenanceStoreInterface, AdminLoginStoreInterface, TotpReplayStoreInterface
 {
-    private const BLOCK_TYPES = ['temporary', 'permanent'];
-
     private const SEVERITIES = ['low', 'medium', 'high', 'critical'];
 
     private const MAX_DESCRIPTION_LENGTH = 4000;
@@ -64,7 +62,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         string $type = 'temporary',
         string $severity = 'medium'
     ): void {
-        if (!in_array($type, self::BLOCK_TYPES, true)) {
+        if ($type !== 'permanent') {
             $type = 'temporary';
         }
 
@@ -78,7 +76,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         // Expiry is computed by MySQL, never by PHP: the two clocks may sit in
         // different time zones and a PHP-side date would then be compared
         // against NOW() and expire immediately.
-        if ($type === 'permanent' || $durationSeconds === null) {
+        if ($type === 'permanent') {
             $stmt = $this->statement(
                 'INSERT INTO php_shield_ip_blocks (ip_address, block_type, severity, reason, expires_at, created_at)
                  VALUES (?, ?, ?, ?, NULL, NOW())

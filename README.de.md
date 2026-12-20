@@ -7,9 +7,9 @@
 [English](README.md) · [Русский](README.ru.md) · **Deutsch** · [Español](README.es.md) · [中文](README.zh.md) · [हिन्दी](README.hi.md)
 
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
-[![PHP Version](https://img.shields.io/badge/php-8.1--8.5-blue)](https://php.net)
+[![PHP Version](https://img.shields.io/badge/php-8.5.14%2B-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-184-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-277-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
@@ -51,7 +51,7 @@ Er kombiniert vier Schichten:
 
 Zwei Regeln bestimmen jede Entscheidung:
 
-- **Ein einzelner Fund sperrt niemanden.** Die Punkte summieren sich, und erst eine Summe oberhalb von `block_threshold` führt zur Sperre. Über eine dauerhafte Sperre entscheidet ein Operator, nicht ein regulärer Ausdruck.
+- **Ein einzelner Fund führt nie zu einer dauerhaften Sperre.** Die Punkte der Nutzlastregeln summieren sich und sperren oberhalb von `block_threshold`; Signaturen mit hoher Sicherheit können ihn allein überschreiten und eine vorübergehende Sperre auslösen. Über eine dauerhafte Sperre entscheidet ein Operator, nicht ein regulärer Ausdruck.
 - **Bei Infrastrukturproblemen wird nichts geschlossen (kein „fail closed").** Ein Ausfall von Datenbank oder API bedeutet „keine Daten", nicht „ablehnen" — siehe [ADR-006](docs/adr.md).
 
 Was das Shield **nicht** ist: ein Ersatz für Prepared Statements, Ausgabe-Escaping, CSP, Authentifizierung oder Session-Sicherheit. Es verschafft Zeit und Sichtbarkeit; Fehler in der Anwendung behebt es nicht.
@@ -80,7 +80,7 @@ flowchart TD
     SCORED -->|block_score und höher| BLOCK3["Sperre und Vorfall"]
     BLOCK3 --> DENY403C["403 ip_reputation"]
     SCORED -->|flag_score und höher| JOURNAL1["nur Journal"]
-    JOURNAL1 --> SCAN["Payload-Prüfung: 6 Regeln über GET, POST, REQUEST_URI"]
+    JOURNAL1 --> SCAN["Payload-Prüfung: 14 Regeln über GET, POST, REQUEST_URI"]
     SCORED -->|darunter, keine Daten oder Ausfall| SCAN
     SCAN --> FINDING{"Bewertung"}
     FINDING -->|Modus block, Schwelle erreicht| BLOCK4["Journal und Sperre"]
@@ -112,8 +112,8 @@ Die Modus-Zweige stehen neben der Bewertung, nicht am Anfang: `monitor` und `cha
 
 ## Voraussetzungen
 
-- PHP 8.1 – 8.5, `ext-json`, `ext-mbstring`
-- Optional: `ext-mysqli` (MySQL-Speicher, Admin), `ext-redis` (Redis-Ratenbegrenzer), `ext-curl` (IP-Reputation)
+- PHP 8.5.14+, `ext-json`, `ext-mbstring`
+- Optional: `ext-mysqli` (MySQL-Speicher, Admin), `ext-redis` (Redis-Ratenbegrenzer), `ext-curl` (IP-Reputation und Prüfung auf geleakte Passwörter)
 
 ## Installation
 
@@ -171,15 +171,13 @@ $shield = ShieldFactory::createWithComponents(
 ]
 ```
 
-Gründe: `ip_blocked`, `too_many_failures`, `rate_limited`, `ip_reputation`, `threat_detected`, `challenge_required`, `suspicious_user_agent`.
+Gründe: `ip_blocked`, `too_many_failures`, `rate_limited`, `ip_reputation`, `threat_detected`, `challenge_required`, `suspicious_user_agent`, `spoofed_crawler`.
 
-Die Reihenfolge der Prüfungen ist fest und bewusst gewählt: Hauptschalter → vertrauenswürdige Adresse (wird nie gesperrt, nie gezählt) → aktive Sperre → Zähler für Fehlversuche → Ratenlimits → IP-Reputation → Payload-Prüfung → Header-Prüfung → Freigabe.
+Die Reihenfolge der Prüfungen ist fest und bewusst gewählt: Hauptschalter → vertrauenswürdige Adresse (wird nie gesperrt, nie gezählt) → aktive Sperre → Crawler-Prüfung (falls aktiviert) → Zähler für Fehlversuche → Ratenlimits → IP-Reputation → Whitelist-Pfadprüfung → Payload-Prüfung → Header-Prüfung → Freigabe.
 
 Wenn Sie lediglich einen booleschen Wert benötigen, rufen Sie `isRequestAllowed()` mit denselben Argumenten auf.
 
-# README i18n de/es/zh/hi/ru — run 78725121 participant 0
-
-## IP reputation: AbuseIPDB.com and AbuseIPDB.ru
+## IP-Reputation: AbuseIPDB.com und AbuseIPDB.ru
 
 Beide Dienste implementieren denselben API-v2-Vertrag (`/check`, `Key:`-Header, identische Envelopes), daher bedient ein Client beide, und der Checker probiert sie der Reihe nach aus.
 
@@ -245,6 +243,14 @@ Verhalten, das in der Produktion zählt:
 | `path_traversal` | path | 60–95 | wiederholte `../`, `/etc/passwd`, `.ssh`, `/proc/self`, kodierte Traversals, `.htaccess` |
 | `file_inclusion` | inclusion | 60–90 | Remote-Includes, `php://`-, `data://`-, `expect://`-, `phar://`-, `zip://`-Wrapper |
 | `suspicious_header` | headers | 60–70 | Scanner-User-Agents (sqlmap, nikto, nmap, nuclei, ffuf, …) |
+| `xxe` | injection | 55–75 | XML external entities (`<!ENTITY`, `SYSTEM "file://…"`) |
+| `ssti` | injection | 35–75 | Template-Injection (`{{7*7}}`, `__class__`-Ketten, `{% include %}`) |
+| `nosql_injection` | injection | 45–55 | `$ne`/`$where`-Operatoren, JSON-Payloads, `__proto__` |
+| `deserialization` | injection | 55–80 | PHP-serialisierte Objekte, Java-Streams, Gadget-Klassen |
+| `webshell` | webshell | 70–85 | Webshell-Namen, `eval(base64_decode())`, Superglobal-Ausführung |
+| `header_injection` | headers | 55–70 | CRLF/`%0d%0a`-Header-Splitting |
+| `ssrf` | ssrf | 55–75 | Cloud-Metadata, `gopher://`/`dict://`, private URLs |
+| `probe_path` | probe | 25–60 | `/.env`, `/.git/`, `wp-admin`, phpMyAdmin, Dumps/Backups |
 
 Werte werden im Rohzustand und nach bis zu drei Dekodierdurchläufen (URL-Dekodierung, `stripslashes`, HTML-Entities, NUL-Entfernung) geprüft, zusätzlich Parameternamen, die rohe `REQUEST_URI`, der rohe Body/JSON (bis `max_body_scan_bytes`) und die in `scan_headers` gelisteten Header. Pro Regel und Feld wird nur ein Fund erfasst, damit ein doppelt kodierter Payload seinen Score nicht aufblähen kann.
 
@@ -267,6 +273,8 @@ final class MyRule extends AbstractRule
 
 RuleFactory::register('my_rule', MyRule::class);
 ```
+
+Weitere Schichten — GeoIP-Ländersperren, signierter externer Regel-Feed, FCrDNS-Crawler-Prüfung, SSRF-gebundener ausgehender Transport, Argon2id- und Breach-Passwort-Helfer sowie der schreibgeschützte Malware-Scanner — sind unter [Additional protections](https://github.com/paulmann/PHP-Shield/wiki/16-Additional-Protections) dokumentiert.
 
 ## Modi und Sperrdauern
 
@@ -375,7 +383,7 @@ Designentscheidungen, verworfene Alternativen und ihre Konsequenzen sind in [doc
 ## Tests
 
 ```bash
-composer test          # PHPUnit, 222 tests, no database needed
+composer test          # PHPUnit, 277 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
@@ -386,7 +394,7 @@ MYSQL_PWD=... php -d extension=mysqli tools/db-selftest.php php_shield_test
 ABUSEIPDB_API_KEY=[redacted] php tools/live-abuseipdb.php 8.8.8.8
 ```
 
-Die CI führt PHP 8.1 – 8.5, PHPUnit, PHPStan auf Stufe max, den Coding Standard und eine Syntaxprüfung jeder PHP-Datei aus.
+Die CI führt PHP 8.5.14, PHPUnit, PHPStan auf Stufe max, den Coding Standard und eine Syntaxprüfung jeder PHP-Datei aus.
 
 ## Checkliste für den Produktivbetrieb
 

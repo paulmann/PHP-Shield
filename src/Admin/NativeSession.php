@@ -41,7 +41,7 @@ final class NativeSession implements SessionInterface
 
         $name = $this->options['name'] ?? 'php_shield_admin';
 
-        if (is_string($name) && preg_match('/^[A-Za-z0-9]{1,64}$/', $name) === 1) {
+        if (preg_match('/^[A-Za-z0-9]{1,64}$/', $name) === 1) {
             session_name($name);
         }
 
@@ -121,10 +121,17 @@ final class NativeSession implements SessionInterface
         return is_string($https) && $https !== '' && strtolower($https) !== 'off';
     }
 
+    /**
+     * @return 'Lax'|'Strict'|'None'
+     */
     private function sameSite(): string
     {
         $value = $this->options['samesite'] ?? 'Strict';
 
-        return is_string($value) && in_array($value, ['Lax', 'Strict', 'None'], true) ? $value : 'Strict';
+        if ($value === 'Lax' || $value === 'None') {
+            return $value;
+        }
+
+        return 'Strict';
     }
 }

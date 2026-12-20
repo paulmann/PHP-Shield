@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Deynekin\PhpShield\Tests;
 
 use Deynekin\PhpShield\Exception\ConfigurationException;
+use Deynekin\PhpShield\GeoIp\CountryResolverInterface;
+use Deynekin\PhpShield\Ip\CrawlerVerifier;
 use Deynekin\PhpShield\Ip\IpResolver;
 use Deynekin\PhpShield\Middleware\SecurityMiddleware;
 use Deynekin\PhpShield\Middleware\Shield;
+use Deynekin\PhpShield\Tests\Support\FakeDnsResolver;
 use Deynekin\PhpShield\Tests\Support\FakeRateLimiter;
 use Deynekin\PhpShield\Tests\Support\InMemoryBlockStore;
 use Deynekin\PhpShield\ThreatIntel\AbuseIpDbProvider;
@@ -321,11 +324,123 @@ class ShieldTest extends TestCase
         $this->assertFalse($shield->isRequestAllowed(['q' => '<script>alert(1)</script>'], ['REMOTE_ADDR' => '203.0.113.6']));
     }
 
+    public function testStaticBlockedRangeBlocksWithoutStoreEntry(): void
+    {
+        $decision = $this->shield(['blocked_ranges' => ['203.0.113.0/24']])
+            ->inspect([], ['REMOTE_ADDR' => '203.0.113.9']);
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertSame('ip_blocked', $decision['reason']);
+        $this->assertFalse($this->store->isBlocked('203.0.113.9'));
+    }
+
+    public function testWhitelistedPathSkipsPayloadScanning(): void
+    {
+        $shield = $this->shield(['whitelisted_paths' => ['/health']]);
+
+        $allowed = $shield->inspect(
+            ['q' => '<script>alert(1)</script>'],
+            ['REMOTE_ADDR' => '203.0.113.5', 'REQUEST_URI' => '/health?full=1']
+        );
+        $blocked = $shield->inspect(
+            ['q' => '<script>alert(1)</script>'],
+            ['REMOTE_ADDR' => '203.0.113.6', 'REQUEST_URI' => '/api/health']
+        );
+
+        $this->assertFalse($allowed['blocked']);
+        $this->assertTrue($blocked['blocked']);
+    }
+
+    public function testWhitelistedPathRejectsTraversalAndEncodedUris(): void
+    {
+        $shield = $this->shield(['whitelisted_paths' => ['/health']]);
+
+        foreach (['/health/../search', '/health/%2e%2e/search', '//evil/health'] as $index => $uri) {
+            $decision = $shield->inspect(
+                ['q' => '<script>alert(1)</script>'],
+                ['REMOTE_ADDR' => '203.0.113.' . (10 + $index), 'REQUEST_URI' => $uri]
+            );
+
+            $this->assertTrue($decision['blocked'], $uri);
+        }
+    }
+
+    public function testGeoIpBlockedCountryIsDeniedAndMonitorOnlyJournals(): void
+    {
+        $resolver = new class () implements CountryResolverInterface {
+            public function country(string $ip): ?string
+            {
+                return $ip === '203.0.113.5' ? 'RU' : 'US';
+            }
+        };
+        $blocked = $this->shield([
+            'geoip' => ['enabled' => true, 'blocked_countries' => ['RU']],
+        ], null, null, $resolver)->inspect([], ['REMOTE_ADDR' => '203.0.113.5']);
+
+        $this->assertTrue($blocked['blocked']);
+        $this->assertSame('country_blocked', $blocked['reason']);
+
+        $allowed = $this->shield([
+            'geoip' => ['enabled' => true, 'allowed_countries' => ['US']],
+        ], null, null, $resolver)->inspect([], ['REMOTE_ADDR' => '203.0.113.6']);
+
+        $this->assertFalse($allowed['blocked']);
+
+        $monitor = $this->shield([
+            'mode' => 'monitor',
+            'geoip' => ['enabled' => true, 'blocked_countries' => ['RU']],
+        ], null, null, $resolver)->inspect([], ['REMOTE_ADDR' => '203.0.113.5']);
+
+        $this->assertFalse($monitor['blocked']);
+        $this->assertSame('country_blocked', $this->store->incidents[0]['type'] ?? null);
+    }
+
+    public function testSpoofedCrawlerIsBlockedWhenVerificationIsEnabled(): void
+    {
+        $verifier = new CrawlerVerifier(new FakeDnsResolver());
+        $decision = $this->shield(['crawler_verification' => ['enabled' => true]], null, $verifier)
+            ->inspect([], ['REMOTE_ADDR' => '66.249.66.1', 'HTTP_USER_AGENT' => 'Googlebot/2.1']);
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertSame('spoofed_crawler', $decision['reason']);
+        $this->assertContains('spoofed_crawler', $decision['findings']);
+        $this->assertTrue($this->store->isBlocked('66.249.66.1'));
+    }
+
+    public function testVerifiedCrawlerIsAllowed(): void
+    {
+        $resolver = new FakeDnsResolver(
+            ['66.249.66.1' => 'crawl-66-249-66-1.googlebot.com'],
+            ['crawl-66-249-66-1.googlebot.com' => ['66.249.66.1']]
+        );
+        $decision = $this->shield(['crawler_verification' => ['enabled' => true]], null, new CrawlerVerifier($resolver))
+            ->inspect([], ['REMOTE_ADDR' => '66.249.66.1', 'HTTP_USER_AGENT' => 'Googlebot/2.1']);
+
+        $this->assertFalse($decision['blocked']);
+    }
+
+    public function testSpoofedCrawlerIsJournaledInMonitorMode(): void
+    {
+        $mode = 'monitor';
+        $verifier = new CrawlerVerifier(new FakeDnsResolver());
+        $decision = $this->shield([
+            'mode' => $mode,
+            'crawler_verification' => ['enabled' => true],
+        ], null, $verifier)->inspect([], ['REMOTE_ADDR' => '66.249.66.1', 'HTTP_USER_AGENT' => 'Googlebot/2.1']);
+
+        $this->assertFalse($decision['blocked']);
+        $this->assertSame('spoofed_crawler', $this->store->incidents[0]['type'] ?? null);
+    }
+
     /**
      * @param array<string, mixed> $overrides
      */
-    private function shield(array $overrides = [], ?ReputationChecker $reputation = null): Shield
-    {
+    private function shield(
+        array $overrides = [],
+        ?ReputationChecker $reputation = null,
+        ?CrawlerVerifier $crawlerVerifier = null,
+        ?CountryResolverInterface $countryResolver = null
+    ): Shield {
         $config = $this->config($overrides);
 
         return new Shield(
@@ -333,7 +448,9 @@ class ShieldTest extends TestCase
             $this->limiter,
             new IpResolver($config['trusted_proxies']),
             $config,
-            $reputation
+            $reputation,
+            $crawlerVerifier,
+            $countryResolver
         );
     }
 

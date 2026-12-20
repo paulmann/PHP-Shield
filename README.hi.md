@@ -7,34 +7,34 @@
 [English](README.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · [Español](README.es.md) · [中文](README.zh.md) · **हिन्दी**
 
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
-[![PHP Version](https://img.shields.io/badge/php-8.1--8.5-blue)](https://php.net)
+[![PHP Version](https://img.shields.io/badge/php-8.5.14%2B-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-184-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-277-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
 ## विषय-सूची
 
-- [यह क्या करता है](#यह-क्या-करता-है)
-- [अनुरोध पर निर्णय कैसे होता है](#अनुरोध-पर-निर्णय-कैसे-होता-है)
-- [आवश्यकताएँ](#आवश्यकताएँ)
-- [इंस्टॉल](#इंस्टॉल)
-- [त्वरित शुरुआत](#त्वरित-शुरुआत)
-- [निर्णय ऐरे](#निर्णय-ऐरे)
-- [IP प्रतिष्ठा: AbuseIPDB.com और AbuseIPDB.ru](#ip-प्रतिष्ठा-abuseipdbcom-और-abuseipdbru)
-- [डिटेक्शन नियम](#डिटेक्शन-नियम)
-- [मोड और ब्लॉक की अवधि](#मोड-और-ब्लॉक-की-अवधि)
-- [रेट लिमिटिंग](#रेट-लिमिटिंग)
-- [स्टेट API](#स्टेट-api)
-- [एडमिन डैशबोर्ड](#एडमिन-डैशबोर्ड)
-- [रिवर्स प्रॉक्सी और क्लाइंट IP](#रिवर्स-प्रॉक्सी-और-क्लाइंट-ip)
-- [आर्किटेक्चर](#आर्किटेक्चर)
-- [परीक्षण](#परीक्षण)
-- [प्रोडक्शन चेकलिस्ट](#प्रोडक्शन-चेकलिस्ट)
-- [दस्तावेज़ीकरण](#दस्तावेज़ीकरण)
-- [योगदान](#योगदान)
-- [लाइसेंस](#लाइसेंस)
-- [श्रेय](#श्रेय)
+- यह क्या करता है
+- अनुरोध पर निर्णय कैसे होता है
+- आवश्यकताएँ
+- इंस्टॉल
+- त्वरित शुरुआत
+- निर्णय ऐरे
+- IP प्रतिष्ठा: AbuseIPDB.com और AbuseIPDB.ru
+- डिटेक्शन नियम
+- मोड और ब्लॉक की अवधि
+- रेट लिमिटिंग
+- स्टेट API
+- एडमिन डैशबोर्ड
+- रिवर्स प्रॉक्सी और क्लाइंट IP
+- आर्किटेक्चर
+- परीक्षण
+- प्रोडक्शन चेकलिस्ट
+- दस्तावेज़ीकरण
+- योगदान
+- लाइसेंस
+- श्रेय
 
 ## यह क्या करता है
 
@@ -51,7 +51,7 @@
 
 हर निर्णय दो नियमों से तय होता है:
 
-- **एक अकेली फ़ाइंडिंग कभी किसी को बैन नहीं करती।** स्कोर जुड़ते रहते हैं और सिर्फ़ `block_threshold` से ऊपर का कुल स्कोर ही ब्लॉक करता है। परमानेंट ब्लॉक का फ़ैसला रेगुलर एक्सप्रेशन नहीं, ऑपरेटर करता है।
+- **एक अकेली फ़ाइंडिंग कभी परमानेंट बैन नहीं करती।** पेलोड नियमों के स्कोर जुड़ते रहते हैं और `block_threshold` से ऊपर ब्लॉक करते हैं; उच्च-विश्वसनीयता वाली सिग्नेचर अकेले भी उसे पार कर अस्थायी ब्लॉक कर सकती हैं। परमानेंट ब्लॉक का फ़ैसला रेगुलर एक्सप्रेशन नहीं, ऑपरेटर करता है।
 - **इंफ्रास्ट्रक्चर की गड़बड़ी पर कुछ भी fail-closed नहीं होता।** डेटाबेस या API का बंद होना "डेटा नहीं है" है, "मना कर दो" नहीं — देखें [ADR-006](docs/adr.md)।
 
 यह शील्ड **क्या नहीं है**: prepared statements, आउटपुट एस्केपिंग, CSP, ऑथेंटिकेशन या सेशन सुरक्षा का विकल्प नहीं। यह समय और दृश्यता देता है; एप्लिकेशन के दोष ठीक नहीं करता।
@@ -80,7 +80,7 @@ flowchart TD
     SCORED -->|block_score और अधिक| BLOCK3["ब्लॉक और घटना"]
     BLOCK3 --> DENY403C["403 ip_reputation"]
     SCORED -->|flag_score और अधिक| JOURNAL1["केवल जर्नल"]
-    JOURNAL1 --> SCAN["पेलोड जाँच: GET, POST, REQUEST_URI पर 6 नियम"]
+    JOURNAL1 --> SCAN["पेलोड जाँच: GET, POST, REQUEST_URI पर 14 नियम"]
     SCORED -->|कम, डेटा नहीं या विफलता| SCAN
     SCAN --> FINDING{"स्कोर"}
     FINDING -->|block मोड, सीमा पूरी| BLOCK4["जर्नल और ब्लॉक"]
@@ -112,8 +112,8 @@ flowchart TD
 
 ## आवश्यकताएँ
 
-- PHP 8.1 – 8.5, `ext-json`, `ext-mbstring`
-- वैकल्पिक: `ext-mysqli` (MySQL स्टोरेज, एडमिन), `ext-redis` (Redis रेट लिमिटर), `ext-curl` (IP प्रतिष्ठा)
+- PHP 8.5.14+, `ext-json`, `ext-mbstring`
+- वैकल्पिक: `ext-mysqli` (MySQL स्टोरेज, एडमिन), `ext-redis` (Redis रेट लिमिटर), `ext-curl` (IP प्रतिष्ठा और लीक पासवर्ड जाँच)
 
 ## इंस्टॉल
 
@@ -171,15 +171,13 @@ $shield = ShieldFactory::createWithComponents(
 ]
 ```
 
-कारण: `ip_blocked`, `too_many_failures`, `rate_limited`, `ip_reputation`, `threat_detected`, `challenge_required`, `suspicious_user_agent`.
+कारण: `ip_blocked`, `too_many_failures`, `rate_limited`, `ip_reputation`, `threat_detected`, `challenge_required`, `suspicious_user_agent`, `spoofed_crawler`.
 
-जाँचों का क्रम निश्चित और जानबूझकर तय है: मास्टर स्विच → भरोसेमंद पता (कभी ब्लॉक नहीं, कभी गिना नहीं जाता) → सक्रिय ब्लॉक → फेल्ड-अटेम्प्ट काउंटर → रेट लिमिट → IP प्रतिष्ठा → पेलोड स्कैन → हेडर स्कैन → अनुमति।
+जाँचों का क्रम निश्चित और जानबूझकर तय है: मास्टर स्विच → भरोसेमंद पता (कभी ब्लॉक नहीं, कभी गिना नहीं जाता) → सक्रिय ब्लॉक → क्रॉलर सत्यापन (सक्षम होने पर) → फेल्ड-अटेम्प्ट काउंटर → रेट लिमिट → IP प्रतिष्ठा → whitelisted_paths पथ जाँच → पेलोड स्कैन → हेडर स्कैन → अनुमति।
 
 अगर सिर्फ़ boolean चाहिए, तो वही आर्ग्युमेंट देकर `isRequestAllowed()` कॉल कीजिए।
 
-# README i18n hi — run 78725121 participant 3
-
-## IP reputation: AbuseIPDB.com and AbuseIPDB.ru
+## IP प्रतिष्ठा: AbuseIPDB.com और AbuseIPDB.ru
 
 दोनों सेवाएँ एक ही API v2 contract (`/check`, `Key:` header, समान envelopes) लागू करती हैं, इसलिए एक ही client दोनों के लिए पर्याप्त है और checker उन्हें क्रम से आज़माता है।
 
@@ -245,6 +243,14 @@ php tools/live-abuseipdb.php 8.8.8.8
 | `path_traversal` | पाथ | 60–95 | बार-बार `../`, `/etc/passwd`, `.ssh`, `/proc/self`, एनकोडेड ट्रैवर्सल, `.htaccess` |
 | `file_inclusion` | इन्क्लूज़न | 60–90 | रिमोट इन्क्लूड, `php://`, `data://`, `expect://`, `phar://`, `zip://` रैपर |
 | `suspicious_header` | हेडर | 60–70 | स्कैनर User-Agent (sqlmap, nikto, nmap, nuclei, ffuf, …) |
+| `xxe` | इंजेक्शन | 55–75 | XML external entities (`<!ENTITY`, `SYSTEM "file://…"`) |
+| `ssti` | इंजेक्शन | 35–75 | टेम्पलेट इंजेक्शन (`{{7*7}}`, `__class__` चेन, `{% include %}`) |
+| `nosql_injection` | इंजेक्शन | 45–55 | `$ne`/`$where` ऑपरेटर, JSON पेलोड, `__proto__` |
+| `deserialization` | इंजेक्शन | 55–80 | PHP सीरियलाइज़्ड ऑब्जेक्ट, Java स्ट्रीम, gadget क्लास |
+| `webshell` | webshell | 70–85 | webshell नाम, `eval(base64_decode())`, सुपरग्लोबल एक्ज़ीक्यूशन |
+| `header_injection` | हेडर | 55–70 | CRLF/`%0d%0a` हेडर स्प्लिटिंग |
+| `ssrf` | ssrf | 55–75 | cloud metadata, `gopher://`/`dict://`, प्राइवेट URL |
+| `probe_path` | probe | 25–60 | `/.env`, `/.git/`, `wp-admin`, phpMyAdmin, डंप/बैकअप |
 
 वैल्यू जैसी मिली वैसी और तीन डिकोडिंग दौर तक (URL डिकोडिंग, `stripslashes`, HTML एंटिटी, NUL हटाना) स्कैन होती हैं, साथ ही पैरामीटर नाम, रॉ `REQUEST_URI`, रॉ बॉडी/JSON (अधिकतम `max_body_scan_bytes`) और `scan_headers` में दिए हेडर भी। प्रति नियम और प्रति फ़ील्ड एक ही फ़ाइंडिंग दर्ज होती है, इसलिए दो बार एनकोड किया गया पेलोड अपना स्कोर नहीं बढ़ा सकता।
 
@@ -267,6 +273,8 @@ final class MyRule extends AbstractRule
 
 RuleFactory::register('my_rule', MyRule::class);
 ```
+
+अतिरिक्त परतें — GeoIP देश-ब्लॉकिंग, हस्ताक्षरित बाहरी नियम फ़ीड, FCrDNS क्रॉलर सत्यापन, SSRF-पिन किया गया आउटबाउंड ट्रांसपोर्ट, Argon2id और लीक पासवर्ड हेल्पर, तथा रीड-ओनली मैलवेयर स्कैनर — [Additional protections](https://github.com/paulmann/PHP-Shield/wiki/16-Additional-Protections) में दस्तावेज़ित हैं।
 
 ## मोड और ब्लॉक की अवधि
 
@@ -375,7 +383,7 @@ src/
 ## परीक्षण
 
 ```bash
-composer test          # PHPUnit, 222 tests, no database needed
+composer test          # PHPUnit, 277 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
@@ -386,7 +394,7 @@ MYSQL_PWD=... php -d extension=mysqli tools/db-selftest.php php_shield_test
 ABUSEIPDB_API_KEY=[redacted] php tools/live-abuseipdb.php 8.8.8.8
 ```
 
-CI, PHP 8.1 – 8.5 पर PHPUnit, PHPStan level max, कोडिंग स्टैंडर्ड और हर PHP फ़ाइल का सिंटैक्स चेक चलाता है।
+CI, PHP 8.5.14 पर PHPUnit, PHPStan level max, कोडिंग स्टैंडर्ड और हर PHP फ़ाइल का सिंटैक्स चेक चलाता है।
 
 ## प्रोडक्शन चेकलिस्ट
 

@@ -99,6 +99,40 @@ All fifteen are closed and covered by regression tests.
 All fourteen are closed with regression tests; the full table and verification commands are in
 [docs/security-review.md](https://github.com/paulmann/PHP-Shield/blob/main/docs/security-review.md).
 
+## Wordfence / iya.ru parity additions (3.0.0)
+
+- **Detection:** eight new rules (`xxe`, `ssti`, `nosql_injection`, `deserialization`,
+  `webshell`, `header_injection`, `ssrf`, `probe_path`) close the gaps found in the Wordfence WAF
+  categories and in iya.ru `ThreatDetection`/legacy `HackDetection`.
+- **Access control:** `blocked_ranges` supports exact, CIDR, wildcard and linear IP ranges;
+  `whitelisted_paths` skips scanning for explicitly listed URLs without disabling rate limits,
+  blocks or reputation.
+- **Crawler verification:** `Ip\CrawlerVerifier` checks claimed search-engine crawlers with FCrDNS
+  and caches the outcome; spoofed crawler User-Agents are journaled or blocked.
+- **Login hardening:** optional HIBP breached-password check, `Support\PasswordPolicy`,
+  `Support\PasswordHasher` (Argon2id), plus the existing TOTP replay protection and persistent
+  lockout.
+- **Outbound protection:** `Ip\SsrfGuard` rejects private/loopback/metadata destinations and is
+  enforced by `CurlTransport`.
+- **Malware scanning:** `Scanner\MalwareScanner` and `tools/malware-scan.php` detect webshell
+  signatures and obfuscated execution in application trees without modifying files.
+- **GeoIP country blocking:** `GeoIp\CsvCountryResolver` with `geoip.blocked_countries` / `allowed_countries`; unknown countries fail open.
+- **WebAuthn/passkeys:** `Support\WebAuthn` verifies ES256/RS256 registration and assertions with challenge, origin, RP ID and signature-counter checks (attestation statements are intentionally not validated).
+- **Signed external rule feed:** `Detection\RuleFeed` verifies Ed25519 envelopes from `rule_feed.cache_file` on the request path; `tools/rules-feed.php` performs the network refresh.
+- **Runtime:** PHP 8.5.14+ is required; PHPStan 2.2+ and CI run PHP 8.5.14.
+
+### 3.0.0 audit findings
+
+| ID | Severity | Finding | Status |
+|---|---|---|---|
+| W-01 | High | `whitelisted_paths` could match non-canonical, encoded or dot-segment URIs (and malformed URIs fell back to `/`), skipping scanning | Fixed: `PathMatcher::matchesRequestUri()` rejects `%`, `..`, `//`, backslash, control characters and non-origin-form URIs; regression tests added |
+| W-02 | Medium | `CurlTransport` validated DNS at check time and let cURL resolve again (DNS rebinding), and honoured environment proxies | Fixed: `SsrfGuard::resolveSafeUrl()` returns checked public addresses; `CurlTransport` pins them with `CURLOPT_RESOLVE`, disables proxies and requires HTTPS |
+| W-03 | Medium | Header names/values were concatenated without CRLF validation | Fixed: `CurlTransport` rejects invalid header names and CR/LF/NUL values before sending |
+| W-04 | Low | HIBP cache exceptions could break admin login instead of failing open | Fixed: `BreachedPasswordChecker` catches cache `Throwable` and still returns the provider answer |
+| W-05 | Low | PHP 8.5 deprecated `curl_close()` and emitted a deprecation warning | Fixed: removed the no-op call |
+
+All five are closed with unit tests; details are in `docs/security-review.md`.
+
 ## Residual risks — read these before deploying
 
 1. **Signature detection is not a WAF.** Obfuscated but syntactically legal payloads still pass;
@@ -123,6 +157,20 @@ All fourteen are closed with regression tests; the full table and verification c
 9. **Admin authentication is fail-closed.** If the rate limiter, admin lockout store or TOTP replay
    store is unreachable, login is denied and logged. Keep the schema migrated and monitor the 503
    path; visitor traffic keeps the ADR-006 fail-open contract.
+10. **Crawler verification performs DNS lookups** when `crawler_verification.enabled` is true; keep
+    it off unless you need FCrDNS checks, and size `crawler_verification.cache_ttl` accordingly.
+11. **`whitelisted_paths` disables payload/header scanning for those paths.** Keep the list minimal
+    and never whitelist paths that accept user input without application-level validation.
+12. **The malware scanner is signature-based** (like Wordfence's local signatures it is a layer, not
+    a guarantee); review findings manually before removing or rewriting files.
+13. **GeoIP country blocking trusts the local CSV database.** Keep the file updated, restricted and
+    read-only; a missing or stale file can allow or deny the wrong countries. Unknown countries fail open.
+14. **The external rule feed must be signed.** Treat the Ed25519 private key as production key material;
+    only the public key belongs in configuration, and the cache file must not be writable by the web user.
+15. **WebAuthn attestation is not validated.** Registration must require an authenticated admin action,
+    credentials and signature counters must be stored server-side, and origin/RP ID must match the site.
+16. **SSRF-pinned transport is direct-only.** `CurlTransport` disables environment proxies; deployments
+    requiring an outbound proxy should provide a custom `HttpTransportInterface` with equivalent checks.
 
 ## Hardening a deployment
 

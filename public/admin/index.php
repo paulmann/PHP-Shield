@@ -17,6 +17,9 @@ use Deynekin\PhpShield\RateLimiting\DatabaseRateLimiter;
 use Deynekin\PhpShield\Storage\MysqlBlockStore;
 use Deynekin\PhpShield\Support\ConfigPath;
 use Deynekin\PhpShield\Support\SecurityHeaders;
+use Deynekin\PhpShield\ThreatIntel\BreachedPasswordChecker;
+use Deynekin\PhpShield\ThreatIntel\CurlTransport;
+use Deynekin\PhpShield\ThreatIntel\MysqlReputationCache;
 
 require_once __DIR__ . '/../../vendor/autoload.php';
 
@@ -88,7 +91,16 @@ try {
 $store = new MysqlBlockStore($mysqli, $autoMigrate);
 $limiter = new DatabaseRateLimiter($mysqli, $autoMigrate);
 $clientIp = $access->clientIp($_SERVER);
-$dashboard = new AdminDashboard($store, $config, null, $limiter, $clientIp);
+$breachedPasswordChecker = null;
+
+if (filter_var($config['admin']['reject_breached_passwords'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+    $breachedPasswordChecker = new BreachedPasswordChecker(
+        new CurlTransport(),
+        new MysqlReputationCache($mysqli, $autoMigrate)
+    );
+}
+
+$dashboard = new AdminDashboard($store, $config, null, $limiter, $clientIp, $breachedPasswordChecker);
 
 $path = parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
 $self = is_string($path) && $path !== '' && str_starts_with($path, '/') && preg_match('/[\r\n\0]/', $path) !== 1
@@ -136,6 +148,9 @@ if ($method === 'POST' && $action !== '') {
             } elseif ($lastError === 'rate_limiter_unavailable' || $lastError === 'auth_state_unavailable') {
                 http_response_code(503);
                 $error = 'Login is temporarily unavailable.';
+            } elseif ($lastError === 'breached_password') {
+                http_response_code(403);
+                $error = 'This password appeared in a data breach. Choose a new password.';
             } elseif ($lastError === 'disabled') {
                 http_response_code(403);
                 $error = 'Login is disabled by configuration.';

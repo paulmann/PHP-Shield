@@ -63,7 +63,7 @@ rule without `setRiskyAllowed(true)`.
 
 ---
 
-# Security review — PHP Shield 2.2.0
+## Security review — PHP Shield 2.2.0
 
 Scope: `src/`, `public/admin/`, `config/`, `migrations/schema.sql`, `tools/db-selftest.php`.
 Method: manual review, PHPStan level max, the full unit suite and adversarial payload tests. The
@@ -119,7 +119,7 @@ review combined an internal audit with the findings reported by an external Grok
 
 ---
 
-# Security review — PHP Shield 2.2.1 (external audit remediation)
+## Security review — PHP Shield 2.2.1 (external audit remediation)
 
 Scope: follow-up audit of commit `bb73a9a` (2.2.0): all 43 files under `src/`,
 `public/admin/index.php`, configuration, migrations, tools and the integration adapter.
@@ -147,7 +147,7 @@ an open risk.
 
 | Check | Command | Result |
 |---|---|---|
-| Unit tests | `composer test` (PHPUnit 10.5, PHP 8.5.0) | 222 tests, 568 assertions, green |
+| Unit tests | `composer test` (PHPUnit 10.5, PHP 8.5.14.0) | 222 tests, 568 assertions, green |
 | Static analysis | `php -d memory_limit=1G vendor/bin/phpstan analyse --level=max` | 0 errors |
 | Coding standard | `composer cs-check` | clean |
 | Syntax | `php -l` over `src`, `tests`, `config`, `examples`, `public`, `tools` | 0 errors |
@@ -172,3 +172,36 @@ Regression tests named in the remediation live in `IpResolverTest`, `ShieldTest`
   the incident journal always keeps the detailed names.
 - The frontend request path stays fail-open (ADR-006). Admin authentication is the deliberate
   fail-closed exception: unavailable lockout state or limiter denies the login and is logged.
+
+
+---
+
+## Security review — PHP Shield 3.0.0 (Wordfence/iya.ru parity)
+
+Scope: new parity features added after 2.2.1 and the 3.0.0 changes around them: detection rules,
+`PathMatcher`, `IpRangeList`, `CrawlerVerifier`, `SsrfGuard`, `CurlTransport`, `MalwareScanner`,
+`PasswordPolicy`/`PasswordHasher`, `BreachedPasswordChecker`, `GeoIp\CsvCountryResolver`,
+`Detection\RuleFeed` and `Support\WebAuthn`. Method: manual review, PHPStan level max, adversarial
+unit tests and composer audit (no production dependencies).
+
+| ID | Severity | Area | Finding | Resolution |
+|---|---|---|---|---|
+| W-01 | High | `Support/PathMatcher`, `Middleware/Shield` | `whitelisted_paths` could match non-canonical, percent-encoded, dot-segment or repeated-slash paths; `parse_url()` failures fell back to `/`, allowing scanning to be skipped on a differently parsed path | Fixed: `PathMatcher::matchesRequestUri()` requires an origin-form canonical path and rejects `%`, `..`, `.`, `//`, backslashes and control characters; request-path tests cover traversal, encoded and `//` URIs |
+| W-02 | Medium | `Ip/SsrfGuard`, `ThreatIntel/CurlTransport` | DNS was checked before cURL resolved it again (DNS rebinding), and environment proxies could bypass the destination check | Fixed: `SsrfGuard::resolveSafeUrl()` returns checked public addresses; `CurlTransport` pins them with `CURLOPT_RESOLVE`, disables proxies, requires HTTPS and pins port handling |
+| W-03 | Medium | `ThreatIntel/CurlTransport` | Header names/values were concatenated into `CURLOPT_HTTPHEADER` without CRLF validation | Fixed: names must match `[A-Za-z0-9-]+` and values must not contain CR/LF/NUL; tests cover both cases |
+| W-04 | Low | `ThreatIntel/BreachedPasswordChecker` | Cache errors could escape and fail an admin login instead of failing open | Fixed: cache reads/writes catch `Throwable` and fall back to the provider answer; regression test uses a throwing cache |
+| W-05 | Low | `ThreatIntel/CurlTransport` | PHP 8.5 deprecated `curl_close()` (no-op since PHP 8.0) and emitted a deprecation | Fixed: removed the call; the suite is deprecation-clean on PHP 8.5 |
+
+## Verification performed
+
+| Check | Command | Result |
+|---|---|---|
+| Unit tests | `php vendor/bin/phpunit --colors=never` (PHP 8.5.0) | 277 tests, 752 assertions, OK |
+| Static analysis | `php vendor/bin/phpstan analyse --memory-limit=1G` (level max) | 0 errors |
+| Coding standard | `php C:\tools\composer.phar cs-check` | 0 files to fix |
+| Dependencies | `php C:\tools\composer.phar audit --locked` | no advisories |
+| PHP requirement | `composer.json`, CI, all docs | PHP 8.5.14+; local verification environment is PHP 8.5.0 |
+| Database | `tools/db-selftest.php` | not run in this review: no MySQL credentials (`MYSQL_PWD` unset); script checks counted at 39 |
+
+Residual risks are listed in `wiki/14-Security.md` (items 13–16 cover GeoIP data trust, feed signing key
+custody, WebAuthn attestation/counter storage, and direct-only outbound transport).

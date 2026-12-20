@@ -9,7 +9,10 @@ use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\Support\Totp;
 use Deynekin\PhpShield\Tests\Support\FakeRateLimiter;
 use Deynekin\PhpShield\Tests\Support\FakeSession;
+use Deynekin\PhpShield\Tests\Support\FakeTransport;
 use Deynekin\PhpShield\Tests\Support\InMemoryBlockStore;
+use Deynekin\PhpShield\ThreatIntel\ArrayReputationCache;
+use Deynekin\PhpShield\ThreatIntel\BreachedPasswordChecker;
 use PHPUnit\Framework\TestCase;
 
 class AdminDashboardTest extends TestCase
@@ -304,6 +307,33 @@ class AdminDashboardTest extends TestCase
         $this->assertFalse($dashboard->authenticate('admin', 'wrong'));
         $this->assertSame('invalid_credentials', $dashboard->getLastAuthError());
         $this->assertSame('admin_login_failed', $this->store->incidents[0]['type'] ?? null);
+    }
+
+    public function testBreachedPasswordIsRejectedWhenConfigured(): void
+    {
+        $hash = strtoupper(sha1('correct horse'));
+        $transport = (new FakeTransport())->respond(200, substr($hash, 5) . ':42');
+        $checker = new BreachedPasswordChecker($transport, new ArrayReputationCache());
+        $config = $this->dashboardConfig([
+            'admin' => $this->adminConfig(['reject_breached_passwords' => true]),
+        ]);
+        $dashboard = new AdminDashboard($this->store, $config, $this->session, null, '203.0.113.5', $checker);
+
+        $this->assertFalse($dashboard->authenticate('admin', 'correct horse'));
+        $this->assertSame('breached_password', $dashboard->getLastAuthError());
+        $this->assertSame('admin_login_failed', $this->store->incidents[0]['type'] ?? null);
+    }
+
+    public function testBreachedPasswordCheckPassesWhenNotListed(): void
+    {
+        $transport = (new FakeTransport())->respond(200, str_repeat('A', 35) . ':0');
+        $checker = new BreachedPasswordChecker($transport, new ArrayReputationCache());
+        $config = $this->dashboardConfig([
+            'admin' => $this->adminConfig(['reject_breached_passwords' => true]),
+        ]);
+        $dashboard = new AdminDashboard($this->store, $config, $this->session, null, '203.0.113.5', $checker);
+
+        $this->assertTrue($dashboard->authenticate('admin', 'correct horse'));
     }
 
     /**

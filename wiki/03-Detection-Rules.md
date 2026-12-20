@@ -1,6 +1,6 @@
 # Detection rules
 
-## The six shipped rules
+## The fourteen shipped rules
 
 | Rule | Category | Scores | What it catches |
 |---|---|---|---|
@@ -10,6 +10,14 @@
 | `path_traversal` | path | 95 `/etc/shadow`, 90 `/etc/passwd`, 70 `../etc`/encoded, 60 repeated `../` | directory escape, sensitive file probes, `....//`, encoded traversals, `.htaccess` |
 | `file_inclusion` | inclusion | 90 `expect://`, 85 `php://filter`/`phar://`, 80 remote include, 75 `php://input`/`zip://`, 70 other wrappers | wrapper abuse, RFI, `data://`, `glob://`, `file://` |
 | `suspicious_header` | headers | 70 sqlmap/nikto/nmap/nuclei/ffuf, 60 masscan/zgrab/gobuster/wpscan | scanner User-Agents |
+| `xxe` | injection | 75 `<!ENTITY`/`SYSTEM "file://…"`, 65 `<!DOCTYPE … [` | XML external entity payloads |
+| `ssti` | injection | 75 `__class__`/`__mro__` chains, 65 template context objects, 60 `{% include %}` | server-side template injection |
+| `nosql_injection` | injection | 55 JSON operator payloads, 45 `$ne`/`$where`/`$regex` | NoSQL/MongoDB operator injection |
+| `deserialization` | injection | 80 PHP serialized objects, 75 Java streams/gadget classes | unsafe deserialization |
+| `webshell` | webshell | 85 webshell names/`eval(base64_decode())`, 70 superglobal execution | webshell/backdoor payloads |
+| `header_injection` | headers | 70 `%0d%0a` + header name, 55 CRLF pairs | HTTP header splitting |
+| `ssrf` | ssrf | 75 cloud metadata, 65 private-network URLs/protocols | SSRF and metadata probes |
+| `probe_path` | probe | 60 `/.env`/`/.git/`/dumps, 50 admin consoles, 25 WordPress probes | scanner path probing |
 
 Values are tested as received and after up to three decoding passes (URL decoding, `stripslashes`,
 HTML entities and NUL stripping), so `%253Cscript%253E` and `&lt;script&gt;` are caught too. Parameter
@@ -27,8 +35,9 @@ seen. One finding per rule and field is recorded, so a twice-encoded payload can
 - anything at or above `suspicious_threshold` (20) is journaled once per 10 minutes and never
   blocked on its own; repeated monitor/flag findings are throttled by `incident_throttle_seconds`.
 
-A single rule that matches once rarely crosses the threshold. That is deliberate: blocking is a sum
-of evidence, not a single regex hit.
+Payload-rule scores add up, and high-confidence rules can cross `block_threshold` alone; a single
+finding never causes a permanent block. Permanent blocks remain an operator decision. See
+[Additional protections](16-Additional-Protections.md) for country blocking, the signed feed and scanners.
 
 ## Reading the journal to tune
 
@@ -52,7 +61,7 @@ Then:
 |---|---|---|
 | A security site accepts an abuse report containing `' UNION SELECT` | `sql_injection` scores high, the request is blocked in `block` mode | run that endpoint in `monitor` mode, or disable the rule for it |
 | A CMS editor posts HTML with `onclick=` | `xss` fires on legitimate content | disable `xss` for the authenticated editor endpoint, keep it everywhere else |
-| A file manager passes `../` in a legitimate path | `path_traversal` fires | normalise the path before the shield, or whitelist the endpoint |
+| A file manager passes `../` in a legitimate path | `path_traversal` fires | normalise the path before the shield, or use a canonical `whitelisted_paths` entry |
 | A monitoring robot uses a scanner-like User-Agent | `suspicious_header` fires | add the address to `trusted_ips` instead of weakening the rule |
 
 Tuning per endpoint is done by calling `inspect()` with a different endpoint name and a configuration

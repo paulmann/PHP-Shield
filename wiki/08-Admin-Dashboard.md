@@ -13,6 +13,7 @@ It shows:
 | Control | Behaviour |
 |---|---|
 | Authentication | `admin.username` plus `admin.password_hash`; an empty hash disables login entirely |
+| Breached password check | optional Have I Been Pwned k-anonymity lookup (`admin.reject_breached_passwords`); disabled by default, fails open on provider and cache errors |
 | Two-factor authentication | optional TOTP (`admin.totp_secret`, RFC 6238, 30 s, 6 digits) enforced when configured; secret must be valid base32 decoding to ≥16 bytes, and each time-step is single-use via `php_shield_totp_counters` |
 | Login throttling | IP throttle through the rate limiter (`admin.login_limit` / `admin.login_window`, 5 attempts per 300 s) is fail-closed for admin login; a persistent server-side lockout in `php_shield_admin_login_attempts` (5 failures → 5 min, survives cookie loss) plus the session lockout as defense in depth |
 | Session | id regenerated on login, strict session mode, idle timeout `admin.session_timeout` (1 h) |
@@ -44,6 +45,7 @@ $config['admin'] = [
     'login_limit' => 5,               // IP login attempts per window
     'login_window' => 300,            // seconds
     'totp_secret' => '',              // optional base32 TOTP secret
+    'reject_breached_passwords' => false, // optional HIBP k-anonymity check on login
     'allowed_ips' => [],              // empty = no IP restriction (default, warning shown)
 ];
 ```

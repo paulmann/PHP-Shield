@@ -1,5 +1,17 @@
 # Upgrading
 
+## Upgrading from 2.2.1 to 3.0.0
+
+3.0.0 is a breaking runtime release: **PHP 8.5.14+ is required** (`composer.json` requires `php >= 8.5.14`, CI runs PHP 8.5.14). PHP 8.1–8.5.13 installations must be upgraded first.
+
+1. No mandatory schema change was introduced beyond 2.2.1; apply `../migrations/schema.sql` if you have not done so.
+2. Review the new optional configuration blocks: `blocked_ranges`, `whitelisted_paths`, `crawler_verification`, `geoip`, `rule_feed` and `admin.reject_breached_passwords`. They are disabled/empty by default.
+3. `whitelisted_paths` now only matches canonical origin-form paths; encoded, dot-segment, repeated-slash or malformed URIs continue through payload/header scanning. Re-check existing entries.
+4. `CurlTransport` now resolves and pins public destination addresses, disables environment proxies, requires HTTPS and validates headers. Custom outbound transports that are not `CurlTransport` should enforce equivalent SSRF rules.
+5. To use the signed rule feed, set `rule_feed.public_key`/`url`/`cache_file` and run `php tools/rules-feed.php` from cron; the request path only verifies the cache file.
+6. To use GeoIP country blocking, provide a CSV of `CIDR,ISO3166` rows and enable `geoip`; unknown countries fail open.
+7. `Support\WebAuthn` and `tools/malware-scan.php` are additive components and do not alter existing admin login behaviour.
+
 ## Upgrading from 2.2.0 to 2.2.1
 
 2.2.1 is a backwards-compatible security release; all V-01…V-14 audit fixes are included.

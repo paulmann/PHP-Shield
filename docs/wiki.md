@@ -19,6 +19,7 @@ reader does not have to grep two copies of the same text.
 | Task | Page |
 |---|---|
 | Add or tune a detection rule | [Detection rules](https://github.com/paulmann/PHP-Shield/wiki/03-Detection-Rules) |
+| Use GeoIP country blocking, passkeys, signed rule feed or the malware scanner | [Additional protections](https://github.com/paulmann/PHP-Shield/wiki/16-Additional-Protections) |
 | Turn on AbuseIPDB.com / AbuseIPDB.ru reputation | [IP reputation](https://github.com/paulmann/PHP-Shield/wiki/04-IP-Reputation) |
 | Understand modes, thresholds and block lifetimes | [Modes and block lifetimes](https://github.com/paulmann/PHP-Shield/wiki/05-Modes-and-Blocks) |
 | Read the incident journal, blocks and counters from code | [State and storage](https://github.com/paulmann/PHP-Shield/wiki/06-State-and-Storage) |

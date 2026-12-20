@@ -40,6 +40,20 @@ hours. A permanent block is never automatic.
 |---|---|---|
 | `trusted_ips` | `127.0.0.1`, `::1` | every address here bypasses **all** checks and is never counted; invalid entries, bare `0.0.0.0`/`::` and catch-all `/0` ranges raise `ConfigurationException` at construction |
 | `trusted_proxies` | empty | only these may set `X-Forwarded-For` / `X-Real-IP`; the chain is read right to left; invalid ranges and catch-all ranges (`0.0.0.0/0`, `::/0`) raise `ConfigurationException` |
+| `blocked_ranges` | empty | exact IPs, CIDR, IPv4 wildcard/group ranges (`192.0.2.*`, `192.0.2.[1-100]`) and linear ranges (`192.0.2.1-192.0.2.100`), checked before the block store |
+| `whitelisted_paths` | empty | canonical URL path patterns (`/health`, `/api/public/*`) that skip payload/header scanning; rate limits, blocks, GeoIP, crawler verification and reputation still apply; encoded/traversal/repeated-slash paths are never whitelisted |
+| `crawler_verification.enabled` | `false` | FCrDNS-verify claimed crawlers (adds DNS lookups to the request path; results cached in the reputation cache) |
+| `crawler_verification.cache_ttl` | `3600` | seconds a crawler verification result is cached |
+| `geoip.enabled` | `false` | enable country blocking from a local GeoIP CSV (see [Additional protections](16-Additional-Protections.md)) |
+| `geoip.database_path` | empty | CSV of `CIDR,ISO3166` rows (IPv4 and IPv6 CIDR) |
+| `geoip.blocked_countries` | `[]` | ISO alpha-2 codes denied with `403 country_blocked` (journaled in `monitor`) |
+| `geoip.allowed_countries` | `[]` | non-empty allow list restricts access to these countries |
+| `rule_feed.enabled` | `false` | load signed extra rules from the cached Ed25519 envelope |
+| `rule_feed.url` | empty | HTTPS feed URL used by `tools/rules-feed.php` |
+| `rule_feed.public_key` | empty | base64 Ed25519 public key (32 bytes) |
+| `rule_feed.cache_file` | empty | local cache file read and verified on the request path |
+| `rule_feed.max_rules` | `200` | maximum rules accepted from one envelope |
+| `rule_feed.timeout` | `2` | feed update timeout in seconds |
 
 Keep both lists short. A `trusted_ips` entry that a client can reach through a spoofed forwarded
 header is a full bypass — that defect existed in 1.x and is covered by `IpResolverTest` now.
@@ -61,7 +75,7 @@ Each entry is `['limit' => int, 'window' => seconds]` and is applied per address
 
 | Key | Default | Notes |
 |---|---|---|
-| `enabled_rules` | all six | `sql_injection`, `xss`, `command_injection`, `path_traversal`, `file_inclusion`, `suspicious_header`; an unknown name throws |
+| `enabled_rules` | all fourteen | `sql_injection`, `xss`, `command_injection`, `path_traversal`, `file_inclusion`, `suspicious_header`, `xxe`, `ssti`, `nosql_injection`, `deserialization`, `webshell`, `header_injection`, `ssrf`, `probe_path`; an unknown name throws |
 | `rules.<name>.enabled` | `true` | per-rule switch for tuning without editing the registry |
 
 Rule scores and patterns: [Detection rules](03-Detection-Rules.md).
@@ -109,6 +123,7 @@ Full behaviour, quota handling and the fallback ladder: [IP reputation](04-IP-Re
 | `admin.login_window` | `300` | login throttle window in seconds |
 | `admin.totp_secret` | empty | optional base32 TOTP secret (RFC 6238, 30 s, 6 digits) that must decode to at least 16 bytes; accepted time-steps are single-use |
 | `admin.allowed_ips` | empty | dashboard IP allowlist; empty is disabled and shows a warning in the panel |
+| `admin.reject_breached_passwords` | `false` | optional Have I Been Pwned k-anonymity check on admin login; needs `ext-curl` and fails open on provider or cache errors |
 
 The dashboard also needs `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME` in the environment; there is
 no fallback to `root` or an empty password.

@@ -141,6 +141,22 @@ class SecurityMiddlewareTest extends TestCase
         $this->assertArrayNotHasKey('203.0.113.5', $this->store->blocks);
     }
 
+    public function testStaticBlockedRangesBlockWithoutStoreEntry(): void
+    {
+        $middleware = $this->middleware(['blocked_ranges' => ['203.0.113.0/24']]);
+
+        $this->assertTrue($middleware->isIpBlocked('203.0.113.9'));
+        $this->assertFalse($middleware->isIpBlocked('198.51.100.5'));
+        $this->assertArrayNotHasKey('203.0.113.9', $this->store->blocks);
+    }
+
+    public function testInvalidBlockedRangeIsRejectedLoudly(): void
+    {
+        $this->expectException(ConfigurationException::class);
+
+        $this->middleware(['blocked_ranges' => ['not-a-range']]);
+    }
+
     public function testTrustedIpsRejectsUnspecifiedAddress(): void
     {
         $this->expectException(ConfigurationException::class);

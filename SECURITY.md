@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 2.2.1+ | yes |
+| 3.0.0+ | yes (PHP 8.5.14+) |
+| 2.2.1 | security fixes until the next major; upgrade to 3.0.0 when PHP 8.5.14 is available |
 | 2.0 – 2.2.0 | upgrade recommended (security fixes in 2.2.1) |
 | 1.x | no (upgrade guide: `docs/wiki.md` → *Upgrading from SecurityMiddleware 1.x*) |
 
@@ -44,11 +45,12 @@ Out of scope:
 ## What the library promises
 
 - Trusted addresses are never blocked and never counted.
-- A single detection never produces a permanent ban.
+- A single detection never produces a permanent ban; high-confidence signatures may cause a temporary block, while permanent blocks are an operator action.
 - Infrastructure failures (database, Redis, reputation API) never block a visitor on the request
   path; they are logged. Admin authentication is the deliberate fail-closed exception: an
   unavailable login limiter or server-side lockout store denies the login and is logged.
 - Secrets are never written to logs or rendered by the dashboard; incident context is redacted.
+- GeoIP and crawler verification fail open on unknown data; the signed rule feed verifies its cache before use and never uses the network on the request path.
 - Admin login is throttled by IP and by a server-side failure counter that survives session loss
   (the session lockout remains as defense in depth), CSRF tokens rotate after state changes,
   admin actions are journaled, and optional TOTP 2FA is enforced when configured. Accepted TOTP

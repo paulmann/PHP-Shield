@@ -11,7 +11,7 @@
     },
     {
       "title": "Core",
-      "pages": ["03-Detection-Rules.md", "04-IP-Reputation.md", "05-Modes-and-Blocks.md"]
+      "pages": ["03-Detection-Rules.md", "16-Additional-Protections.md", "04-IP-Reputation.md", "05-Modes-and-Blocks.md"]
     },
     {
       "title": "Operations",

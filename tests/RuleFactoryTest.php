@@ -43,7 +43,10 @@ class RuleFactoryTest extends TestCase
         $this->assertContains('xss', $available);
         $this->assertContains('sql_injection', $available);
         $this->assertContains('suspicious_header', $available);
-        $this->assertCount(6, $available);
+        foreach (['xxe', 'ssti', 'nosql_injection', 'deserialization', 'webshell', 'header_injection', 'ssrf', 'probe_path'] as $name) {
+            $this->assertContains($name, $available);
+        }
+        $this->assertCount(14, $available);
     }
 
     public function testRegistersCustomRule(): void

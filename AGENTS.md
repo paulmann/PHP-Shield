@@ -8,7 +8,7 @@ How to install, test and extend **PHP Shield** (formerly shipped under the worki
 
 - Composer package `paulmann/php-shield`, namespace `Deynekin\PhpShield\`
 - Entry point `Deynekin\PhpShield\Middleware\Shield`, built by `Deynekin\PhpShield\ShieldFactory`
-- PHP 8.1 – 8.5, `ext-json`, `ext-mbstring`; optional `ext-mysqli`, `ext-redis`, `ext-curl`
+- PHP 8.5.14+, `ext-json`, `ext-mbstring`; optional `ext-mysqli`, `ext-redis`, `ext-curl`, `ext-sodium` (signed rule feed)
 
 ## Install and run
 
@@ -76,7 +76,7 @@ reads the cache and enqueues a miss; only the worker (`tools/reputation-worker.p
 ## Testing expectations
 
 ```bash
-composer test        # PHPUnit, no services required (222 tests)
+composer test        # PHPUnit, no services required (277 tests)
 composer phpstan     # level max, must be 0 errors
 composer cs-check    # coding standard
 
@@ -85,7 +85,7 @@ ABUSEIPDB_API_KEY=... php tools/live-abuseipdb.php 8.8.8.8
 ```
 
 All four must pass before a change is proposed. The database self-test creates its own tables in the
-given database and never drops a database. CI runs PHP 8.1 – 8.5, PHPUnit, PHPStan and the coding
+given database and never drops a database. CI runs PHP 8.5.14, PHPUnit, PHPStan and the coding
 standard.
 
 ## File map
@@ -96,10 +96,12 @@ standard.
 | `src/Middleware/Shield.php` | decision engine (`inspect`) |
 | `src/Middleware/SecurityMiddleware.php` | state: blocks, incidents, counters, cleanup, stats |
 | `src/Detection/`, `src/ThreatIntel/` | rules and `RuleFactory`; AbuseIPDB.com/.ru client, cache, breaker |
-| `src/Ip/`, `src/RateLimiting/`, `src/Storage/` | client IP and CIDR; database and Redis limiters; block stores |
+| `src/Ip/`, `src/RateLimiting/`, `src/Storage/` | client IP and CIDR, crawler/SSRF guards; database and Redis limiters; block stores |
+| `src/GeoIp/`, `src/Scanner/`, `src/Detection/RuleFeed.php`, `src/Support/WebAuthn.php` | country blocking, read-only malware scanner, signed external rules, passkey verification |
 | `src/Admin/`, `public/admin/index.php` | dashboard logic, sessions, CSRF; the dashboard itself |
 | `src/Support/` | typed config, redaction, security headers |
 | `config/default.php`, `migrations/schema.sql` | annotated defaults; production schema |
+| `src/Support/PasswordPolicy.php`, `src/Support/PasswordHasher.php` | password policy and Argon2id helper |
 | `wiki/` | documentation sources — the published wiki is generated from here |
 
 ## Documentation debts

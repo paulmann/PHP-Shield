@@ -53,6 +53,9 @@ a real deployment of this pattern.
 - [ ] `admin.totp_secret` configured if the panel is reachable from outside a trusted network; it must be valid base32 decoding to at least 16 bytes (invalid secrets fail at startup), and accepted codes are single-use
 - [ ] a custom external config is allowed explicitly via `PHP_SHIELD_CONFIG_DIR` (`PHP_SHIELD_CONFIG` must stay inside the project or that directory)
 - [ ] verify the admin login limiter/lockout fail-closed behaviour (503 on unavailable state) and keep the visitor path fail-open
+- [ ] optionally configure `geoip` (local CIDR,ISO CSV), `rule_feed` (Ed25519 key + `tools/rules-feed.php` cron + `cache_file`) and a read-only malware scan (`tools/malware-scan.php`)
+- [ ] keep `admin.reject_breached_passwords` off unless outbound HTTPS to `api.pwnedpasswords.com` is allowed; it fails open on errors
+- [ ] if using `Support\WebAuthn` for passkeys, store credentials only after authenticated admin actions, validate origin/RP ID and persist the signature counter
 - [ ] path restricted at the web-server level (allowlist, VPN or HTTP auth)
 - [ ] no secret in the dashboard's configuration file (`/public/admin/config.php` is git-ignored)
 - [ ] review the admin audit log (`admin_*` incidents) after the first login

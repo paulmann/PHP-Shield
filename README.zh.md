@@ -7,9 +7,9 @@
 [English](README.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · [Español](README.es.md) · **中文** · [हिन्दी](README.hi.md)
 
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
-[![PHP Version](https://img.shields.io/badge/php-8.1--8.5-blue)](https://php.net)
+[![PHP Version](https://img.shields.io/badge/php-8.5.14%2B-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-184-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-277-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
@@ -21,7 +21,7 @@
 - [安装](#安装)
 - [快速开始](#快速开始)
 - [决策数组](#决策数组)
-- [IP 信誉数据源 AbuseIPDB.com 与 AbuseIPDB.ru](#ip-信誉数据源-abuseipdbcom-与-abuseipdbru)
+- IP 信誉数据源 AbuseIPDB.com 与 AbuseIPDB.ru
 - [检测规则](#检测规则)
 - [运行模式与封禁时长](#运行模式与封禁时长)
 - [速率限制](#速率限制)
@@ -51,7 +51,7 @@
 
 有两条规则贯穿每一次决策：
 
-- **单条命中永远不会封禁任何人。** 分数会累加，只有总分超过 `block_threshold` 才会封禁。永久封禁由运维人员决定，而不是由正则表达式决定。
+- **单条命中永远不会导致永久封禁。** 载荷规则分数会累加并在超过 `block_threshold` 时封禁；高置信度签名可单独越过阈值并触发临时封禁。永久封禁由运维人员决定，而不是由正则表达式决定。
 - **遇到基础设施故障时绝不失败关闭。** 数据库或 API 中断意味着“没有数据”，而不是“拒绝”——参见 [ADR-006](docs/adr.md)。
 
 PHP Shield **不是**什么：它不能替代预处理语句、输出转义、CSP、身份认证或会话安全。它换来的是时间与可见性，而不是修复应用本身的缺陷。
@@ -80,7 +80,7 @@ flowchart TD
     SCORED -->|达到 block_score| BLOCK3["封禁并记录事件"]
     BLOCK3 --> DENY403C["403 ip_reputation"]
     SCORED -->|达到 flag_score| JOURNAL1["仅记录"]
-    JOURNAL1 --> SCAN["载荷检测：6 条规则，扫描 GET、POST、REQUEST_URI"]
+    JOURNAL1 --> SCAN["载荷检测：14 条规则，扫描 GET、POST、REQUEST_URI"]
     SCORED -->|低于阈值、无数据或故障| SCAN
     SCAN --> FINDING{"评分"}
     FINDING -->|block 模式且达到阈值| BLOCK4["记录并封禁"]
@@ -112,8 +112,8 @@ flowchart TD
 
 ## 环境要求
 
-- PHP 8.1 – 8.5，`ext-json`，`ext-mbstring`
-- 可选：`ext-mysqli`（MySQL 存储、管理后台），`ext-redis`（Redis 速率限制器），`ext-curl`（IP 信誉查询）
+- PHP 8.5.14+，`ext-json`，`ext-mbstring`
+- 可选：`ext-mysqli`（MySQL 存储、管理后台），`ext-redis`（Redis 速率限制器），`ext-curl`（IP 信誉与泄露密码查询）
 
 ## 安装
 
@@ -171,13 +171,11 @@ $shield = ShieldFactory::createWithComponents(
 ]
 ```
 
-原因码：`ip_blocked`、`too_many_failures`、`rate_limited`、`ip_reputation`、`threat_detected`、`challenge_required`、`suspicious_user_agent`。
+原因码：`ip_blocked`、`too_many_failures`、`rate_limited`、`ip_reputation`、`threat_detected`、`challenge_required`、`suspicious_user_agent`、`spoofed_crawler`、`country_blocked`。
 
-检查顺序是固定且有意的：总开关 → 受信任地址（永不封禁、永不计入统计）→ 当前生效的封禁 → 失败尝试计数器 → 速率限制 → IP 信誉 → 载荷扫描 → 请求头扫描 → 放行。
+检查顺序是固定且有意的：总开关 → 受信任地址（永不封禁、永不计入统计）→ 当前生效的封禁 → 爬虫验证（启用时）→ 失败尝试计数器 → 速率限制 → IP 信誉 → whitelisted_paths 路径检查 → 载荷扫描 → 请求头扫描 → 放行。
 
 如果只需要一个布尔结果，可以用相同的参数调用 `isRequestAllowed()`。
-
-# README i18n zh — run 78725121 participant 2
 
 ## IP 信誉：AbuseIPDB.com 和 AbuseIPDB.ru
 
@@ -245,6 +243,14 @@ php tools/live-abuseipdb.php 8.8.8.8
 | `path_traversal` | 路径 | 60–95 | 重复的 `../`、`/etc/passwd`、`.ssh`、`/proc/self`、编码穿越、`.htaccess` |
 | `file_inclusion` | 包含 | 60–90 | 远程包含、`php://`、`data://`、`expect://`、`phar://`、`zip://` 包装器 |
 | `suspicious_header` | 请求头 | 60–70 | 扫描器 User-Agent（sqlmap、nikto、nmap、nuclei、ffuf 等） |
+| `xxe` | 注入 | 55–75 | XML 外部实体（`<!ENTITY`、`SYSTEM "file://…"`） |
+| `ssti` | 注入 | 35–75 | 模板注入（`{{7*7}}`、`__class__` 链、`{% include %}`） |
+| `nosql_injection` | 注入 | 45–55 | `$ne`/`$where` 操作符、JSON 操作符载荷、`__proto__` |
+| `deserialization` | 注入 | 55–80 | PHP 序列化对象、Java 流、gadget 类名 |
+| `webshell` | webshell | 70–85 | webshell 名称、`eval(base64_decode())`、超全局变量执行 |
+| `header_injection` | 请求头 | 55–70 | CRLF/`%0d%0a` 响应头拆分 |
+| `ssrf` | ssrf | 55–75 | 云元数据、`gopher://`/`dict://`、内网 URL |
+| `probe_path` | probe | 25–60 | `/.env`、`/.git/`、`wp-admin`、phpMyAdmin、备份/转储文件 |
 
 值会以原始形式以及最多三轮解码后的形式进行扫描（URL 解码、`stripslashes`、HTML 实体、去除 NUL），同时扫描参数名、原始 `REQUEST_URI`、原始请求体/JSON（最多 `max_body_scan_bytes`）以及 `scan_headers` 中列出的请求头。每条规则对每个字段只记录一次命中，所以二次编码的载荷无法虚增自己的分值。
 
@@ -267,6 +273,8 @@ final class MyRule extends AbstractRule
 
 RuleFactory::register('my_rule', MyRule::class);
 ```
+
+其他保护层——GeoIP 国家封禁、签名的外部规则源、FCrDNS 爬虫验证、固定解析结果的 SSRF 出站传输、Argon2id 与泄露密码辅助工具，以及只读恶意软件扫描器——详见 [Additional protections](https://github.com/paulmann/PHP-Shield/wiki/16-Additional-Protections)。
 
 ## 运行模式与封禁时长
 
@@ -375,7 +383,7 @@ src/
 ## 测试
 
 ```bash
-composer test          # PHPUnit, 222 tests, no database needed
+composer test          # PHPUnit, 277 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
@@ -386,7 +394,7 @@ MYSQL_PWD=... php -d extension=mysqli tools/db-selftest.php php_shield_test
 ABUSEIPDB_API_KEY=[redacted] php tools/live-abuseipdb.php 8.8.8.8
 ```
 
-CI 会运行 PHP 8.1 – 8.5、PHPUnit、PHPStan 最高级别、编码规范检查，并对每个 PHP 文件做语法检查。
+CI 会运行 PHP 8.5.14、PHPUnit、PHPStan 最高级别、编码规范检查，并对每个 PHP 文件做语法检查。
 
 ## 上线检查清单
 

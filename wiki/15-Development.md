@@ -12,20 +12,21 @@ composer cs-check      # coding standard, dry run
 composer cs-fix        # apply it
 ```
 
-PHP 8.1 – 8.5 are supported; CI runs every version. Locally, one version is enough — but run the suite
-on the oldest supported version before a release if you touched type declarations.
+PHP 8.5.14+ is required. Run the suite on PHP 8.5.14 before a release.
 
 ## The four gates
 
 | Gate | Command | What it proves |
 |---|---|---|
-| Unit tests | `composer test` | 222 tests, 568 assertions, no database |
+| Unit tests | `composer test` | 277 tests, 752 assertions, no database |
 | Static analysis | `composer phpstan` | level max, zero errors, `src` including `Admin` |
 | Coding standard | `composer cs-check` | one style, no debates |
 | Syntax | `php -l` over every file | nothing broken by a merge |
 
-CI (`.github/workflows/ci.yml`) runs the first three on PHP 8.1, 8.2, 8.3, 8.4 and 8.5, plus
-`composer validate --strict` and a syntax check of every PHP file.
+CI (`.github/workflows/ci.yml`) runs the first three on PHP 8.5.14, plus
+`composer validate --strict` and a syntax check of every PHP file. The malware scanner CLI is
+`php tools/malware-scan.php <path>` (read-only); the signed rule feed is refreshed with
+`php tools/rules-feed.php`. New tests cover GeoIP CSV lookup, signed rule-feed verification, WebAuthn ES256 registration/assertion, whitelisted-path canonicalisation and outbound-transport hardening.
 
 ## Integration checks
 
@@ -41,7 +42,7 @@ ABUSEIPDB_RU_API_KEY=... php tools/live-abuseipdb.php 8.8.8.8 --provider=ru
 ```
 
 `tools/db-selftest.php` covers temporary and permanent blocks, severity lifetimes, incidents, counters,
-cleanup, the rate limiter, the reputation cache and the table set — 21 checks.
+cleanup, the rate limiter, the reputation cache and the table set — 39 checks.
 
 ## Adding a rule, a provider or a store
 

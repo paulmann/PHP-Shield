@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Deynekin\PhpShield;
 
 use Deynekin\PhpShield\Exception\ConfigurationException;
+use Deynekin\PhpShield\GeoIp\CountryResolverInterface;
+use Deynekin\PhpShield\Ip\CrawlerVerifier;
 use Deynekin\PhpShield\Ip\IpResolver;
+use Deynekin\PhpShield\Ip\SystemDnsResolver;
 use Deynekin\PhpShield\Middleware\SecurityMiddleware;
 use Deynekin\PhpShield\Middleware\Shield;
 use Deynekin\PhpShield\RateLimiting\DatabaseRateLimiter;
@@ -56,7 +59,8 @@ class ShieldFactory
             $rateLimiter,
             new IpResolver($cfg->stringList('trusted_proxies')),
             $config,
-            self::createReputationChecker($config, $mysqli)
+            self::createReputationChecker($config, $mysqli),
+            self::createCrawlerVerifier($cfg, $mysqli)
         );
     }
 
@@ -73,14 +77,18 @@ class ShieldFactory
         RateLimiterInterface $rateLimiter,
         array $config = [],
         ?IpResolver $ipResolver = null,
-        ?ReputationChecker $reputation = null
+        ?ReputationChecker $reputation = null,
+        ?CrawlerVerifier $crawlerVerifier = null,
+        ?CountryResolverInterface $countryResolver = null
     ): Shield {
         return new Shield(
             new SecurityMiddleware($blockStore, $config),
             $rateLimiter,
             $ipResolver ?? new IpResolver(Config::fromArray($config)->stringList('trusted_proxies')),
             $config,
-            $reputation
+            $reputation,
+            $crawlerVerifier,
+            $countryResolver
         );
     }
 
@@ -178,6 +186,23 @@ class ShieldFactory
             $cfg->nestedInt('ip_reputation.queue_batch', 50),
             $cfg->nestedInt('ip_reputation.per_run', 100),
             $cfg->nestedInt('ip_reputation.retry_after', 300)
+        );
+    }
+
+    private static function createCrawlerVerifier(Config $cfg, ?\mysqli $mysqli): ?CrawlerVerifier
+    {
+        if (!$cfg->nestedBool('crawler_verification.enabled', false)) {
+            return null;
+        }
+
+        $cache = $mysqli instanceof \mysqli
+            ? new MysqlReputationCache($mysqli, $cfg->bool('auto_migrate', true))
+            : new ArrayReputationCache();
+
+        return new CrawlerVerifier(
+            new SystemDnsResolver(),
+            $cache,
+            max(1, $cfg->nestedInt('crawler_verification.cache_ttl', 3600))
         );
     }
 

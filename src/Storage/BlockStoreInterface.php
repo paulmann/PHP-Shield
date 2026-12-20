@@ -36,7 +36,7 @@ interface BlockStoreInterface
     public function getActiveBlocks(int $limit = 100): array;
 
     /**
-     * @param array<string, mixed> $context
+     * @param array<array-key, mixed> $context
      */
     public function logIncident(
         string $ip,

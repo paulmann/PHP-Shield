@@ -10,7 +10,9 @@ src/
 │   └── SecurityMiddleware.php     ← state: blocks, incidents, counters, cleanup
 ├── Detection/                     ← rules + registry
 ├── ThreatIntel/                   ← AbuseIPDB.com / .ru, cache, circuit breaker
-├── Ip/                            ← safe client IP resolution, CIDR
+├── Ip/                            ← safe client IP resolution, CIDR, SSRF, FCrDNS
+├── GeoIp/                         ← GeoIP country resolver
+├── Scanner/                       ← read-only malware scanner
 ├── RateLimiting/                  ← database + Redis limiters
 ├── Storage/                       ← block store interfaces + MySQL
 ├── Admin/                         ← dashboard logic, sessions, CSRF
@@ -28,7 +30,7 @@ src/
 ```mermaid
 flowchart LR
     APP["Application code"] --> SH["Shield: the decision"]
-    SH --> DET["Detection rules: 6 rules and the registry"]
+    SH --> DET["Detection rules: 14 rules and the registry"]
     SH --> TI["ReputationChecker: providers, cache, quota, breaker"]
     SH --> RL["RateLimiter: database or Redis"]
     SH --> SM["SecurityMiddleware: the state"]
@@ -78,7 +80,7 @@ flowchart TD
     SCORED -->|block_score and above| BLOCK3["block + incident"]
     BLOCK3 --> DENY403C["403 ip_reputation"]
     SCORED -->|flag_score and above| JOURNAL1["journal only"]
-    JOURNAL1 --> SCAN["payload scan: 6 rules over GET, POST, REQUEST_URI"]
+    JOURNAL1 --> SCAN["payload scan: 14 rules over GET, POST, REQUEST_URI"]
     SCORED -->|below, no data or outage| SCAN
     SCAN --> FINDING{"score"}
     FINDING -->|block mode, threshold reached| BLOCK4["journal + block"]
@@ -118,6 +120,7 @@ is done.
 | a storage backend | `Storage\BlockStoreInterface` (+ optional capability interfaces) | `ShieldFactory::createWithComponents()` |
 | a rate limiter | `RateLimiting\RateLimiterInterface` | `ShieldFactory::createWithComponents()` |
 | a different client IP policy | `Ip\IpResolver` | `createWithComponents(..., ipResolver: ...)` |
+| a GeoIP provider | `GeoIp\CountryResolverInterface` | `Shield` / `createWithComponents(..., countryResolver: ...)` |
 
 ## What is deliberately absent
 

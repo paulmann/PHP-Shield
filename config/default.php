@@ -80,6 +80,44 @@ return [
         // '172.16.0.0/12'
     ],
 
+    // Static blocked ranges in Wordfence-style shapes: exact IP, CIDR,
+    // IPv4 wildcard/group (`192.0.2.*`, `192.0.2.[1-100]`) or linear range
+    // (`192.0.2.1-192.0.2.100`). Checked before the block store.
+    'blocked_ranges' => [],
+
+    // URL path patterns skipped by content and header scanning (exact path or
+    // `*` wildcard, e.g. `/health` or `/api/public/*`). Rate limits, blocks and
+    // reputation still apply.
+    'whitelisted_paths' => [],
+
+    // Verify claimed search-engine crawlers by forward-confirmed reverse DNS
+    // (FCrDNS). Disabled by default: enabling it adds DNS lookups to the
+    // request path. Results are cached in the reputation cache.
+    'crawler_verification' => [
+        'enabled' => false,
+        'cache_ttl' => 3600
+    ],
+
+    // Country blocking from a GeoIP CSV database (CIDR,ISO country code).
+    // Empty allow list means "all countries except blocked_countries".
+    'geoip' => [
+        'enabled' => false,
+        'database_path' => '',
+        'blocked_countries' => [],
+        'allowed_countries' => []
+    ],
+
+    // Signed external detection-rule feed. The request path reads the
+    // cache file only; refresh it with tools/rules-feed.php.
+    'rule_feed' => [
+        'enabled' => false,
+        'url' => '',
+        'public_key' => '',
+        'cache_file' => '',
+        'max_rules' => 200,
+        'timeout' => 2
+    ],
+
     'rate_limits' => [
         'minute' => ['limit' => 60, 'window' => 60],
         'hour' => ['limit' => 1000, 'window' => 3600],
@@ -93,7 +131,15 @@ return [
         'command_injection',
         'path_traversal',
         'file_inclusion',
-        'suspicious_header'
+        'suspicious_header',
+        'xxe',
+        'ssti',
+        'nosql_injection',
+        'deserialization',
+        'webshell',
+        'header_injection',
+        'ssrf',
+        'probe_path'
     ],
 
     // Per-rule overrides
@@ -103,7 +149,15 @@ return [
         'command_injection' => ['enabled' => true],
         'path_traversal' => ['enabled' => true],
         'file_inclusion' => ['enabled' => true],
-        'suspicious_header' => ['enabled' => true]
+        'suspicious_header' => ['enabled' => true],
+        'xxe' => ['enabled' => true],
+        'ssti' => ['enabled' => true],
+        'nosql_injection' => ['enabled' => true],
+        'deserialization' => ['enabled' => true],
+        'webshell' => ['enabled' => true],
+        'header_injection' => ['enabled' => true],
+        'ssrf' => ['enabled' => true],
+        'probe_path' => ['enabled' => true]
     ],
 
     // IP reputation via AbuseIPDB.
@@ -171,6 +225,9 @@ return [
         // Leave empty to disable; the dashboard shows a warning while the IP
         // allowlist is empty.
         'totp_secret' => '',
+        // Optional Have I Been Pwned k-anonymity check on admin login.
+        // Disabled by default: enabling it adds one HTTPS lookup per login.
+        'reject_breached_passwords' => false,
         // IP allowlist for the dashboard. DISABLED by default (an empty list
         // means no restriction). Fill it to restrict the panel to known
         // networks; an address outside the list gets 403 before the dashboard

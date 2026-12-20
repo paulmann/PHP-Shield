@@ -5,10 +5,17 @@ declare(strict_types=1);
 namespace Deynekin\PhpShield\Middleware;
 
 use Deynekin\PhpShield\Detection\RuleFactory;
+use Deynekin\PhpShield\Detection\RuleFeed;
 use Deynekin\PhpShield\Detection\RuleInterface;
+use Deynekin\PhpShield\Exception\ConfigurationException;
+use Deynekin\PhpShield\GeoIp\CountryResolverInterface;
+use Deynekin\PhpShield\GeoIp\CsvCountryResolver;
+use Deynekin\PhpShield\Ip\CrawlerVerifier;
 use Deynekin\PhpShield\Ip\IpResolver;
+use Deynekin\PhpShield\Ip\SystemDnsResolver;
 use Deynekin\PhpShield\RateLimiting\RateLimiterInterface;
 use Deynekin\PhpShield\Support\Config;
+use Deynekin\PhpShield\Support\PathMatcher;
 use Deynekin\PhpShield\Support\PayloadRedactor;
 use Deynekin\PhpShield\ThreatIntel\IpReputation;
 use Deynekin\PhpShield\ThreatIntel\ReputationChecker;
@@ -63,6 +70,22 @@ final class Shield
 
     private readonly Config $config;
 
+    private readonly PathMatcher $whitelistedPaths;
+
+    private ?CrawlerVerifier $crawlerVerifier;
+
+    private readonly ?CountryResolverInterface $geoIpResolver;
+
+    /**
+     * @var list<string>
+     */
+    private readonly array $geoIpBlocked;
+
+    /**
+     * @var list<string>
+     */
+    private readonly array $geoIpAllowed;
+
     /**
      * @param array<string, mixed> $config
      */
@@ -71,10 +94,37 @@ final class Shield
         private readonly RateLimiterInterface $rateLimiter,
         private readonly IpResolver $ipResolver,
         array $config = [],
-        private readonly ?ReputationChecker $reputation = null
+        private readonly ?ReputationChecker $reputation = null,
+        ?CrawlerVerifier $crawlerVerifier = null,
+        ?CountryResolverInterface $countryResolver = null
     ) {
         $this->config = Config::fromArray($config);
-        $this->rules = RuleFactory::createFromConfig($config);
+        $rules = RuleFactory::createFromConfig($config);
+        $known = [];
+
+        foreach ($rules as $rule) {
+            $known[$rule->getName()] = true;
+        }
+
+        $feed = RuleFeed::create($config);
+
+        if ($feed instanceof RuleFeed) {
+            foreach ($feed->rules() as $rule) {
+                if (!isset($known[$rule->getName()])) {
+                    $known[$rule->getName()] = true;
+                    $rules[] = $rule;
+                }
+            }
+        }
+
+        $this->rules = $rules;
+        $this->whitelistedPaths = new PathMatcher($this->config->stringList('whitelisted_paths'));
+        $this->crawlerVerifier = $crawlerVerifier;
+        $this->geoIpBlocked = self::countryCodes($this->config->raw('geoip.blocked_countries', []), 'geoip.blocked_countries');
+        $this->geoIpAllowed = self::countryCodes($this->config->raw('geoip.allowed_countries', []), 'geoip.allowed_countries');
+        $this->geoIpResolver = $this->config->nestedBool('geoip.enabled', false)
+            ? ($countryResolver ?? new CsvCountryResolver($this->config->nestedString('geoip.database_path', '')))
+            : null;
     }
 
     /**
@@ -105,13 +155,25 @@ final class Shield
             return self::deny(403, 'ip_blocked', 'This address is blocked by the request firewall.');
         }
 
+        $mode = $this->config->mode();
+
+        $geoDecision = $this->inspectGeoIp($ip, $mode, $userId, $server);
+
+        if ($geoDecision !== null) {
+            return $geoDecision;
+        }
+
+        $crawlerDecision = $this->inspectCrawler($server, $ip, $mode, $userId);
+
+        if ($crawlerDecision !== null) {
+            return $crawlerDecision;
+        }
+
         $failedAttempts = $this->escalateFailedAttempts($ip, $userId, $server);
 
         if ($failedAttempts !== null) {
             return $failedAttempts;
         }
-
-        $mode = $this->config->mode();
 
         $rateDecision = $this->inspectRateLimits($ip, $endpoint, $mode, $userId, $server);
 
@@ -125,7 +187,9 @@ final class Shield
             return $reputationDecision;
         }
 
-        if ($this->config->bool('enable_content_scanning', true)) {
+        $whitelisted = $this->isWhitelistedPath($server);
+
+        if (!$whitelisted && $this->config->bool('enable_content_scanning', true)) {
             $scanData = $this->appendRawBody($this->scanPayload($requestData, $server), $rawBody, $server);
             $threats = $this->scanData($scanData);
             $decision = $this->judgeThreats($threats, $ip, $mode, $userId, $requestData, $server);
@@ -135,7 +199,7 @@ final class Shield
             }
         }
 
-        if ($this->config->bool('enable_header_scanning', true)) {
+        if (!$whitelisted && $this->config->bool('enable_header_scanning', true)) {
             $headerDecision = $this->inspectHeaders($server, $ip, $mode, $userId);
 
             if ($headerDecision !== null) {
@@ -523,7 +587,7 @@ final class Shield
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param array<array-key, mixed> $data
      * @param array<string, true> $seen
      * @return list<array<string, mixed>>
      */
@@ -801,6 +865,146 @@ final class Shield
         }
 
         return $threats;
+    }
+
+    /**
+     * @param array<string, mixed> $server
+     * @return array{blocked: bool, status: int, reason: string, detail: string, score: int, findings: list<string>}|null
+     */
+    private function inspectGeoIp(string $ip, string $mode, ?int $userId, array $server): ?array
+    {
+        if (!$this->geoIpResolver instanceof CountryResolverInterface
+            || ($this->geoIpBlocked === [] && $this->geoIpAllowed === [])
+        ) {
+            return null;
+        }
+
+        $country = $this->geoIpResolver->country($ip);
+
+        if ($country === null) {
+            return null;
+        }
+
+        $country = strtoupper($country);
+        $blocked = in_array($country, $this->geoIpBlocked, true)
+            || ($this->geoIpAllowed !== [] && !in_array($country, $this->geoIpAllowed, true));
+
+        if (!$blocked) {
+            return null;
+        }
+
+        if ($mode !== 'monitor' || $this->canJournal($ip)) {
+            $this->middleware->recordIncident(
+                $ip,
+                'country_blocked',
+                "Country {$country} is not allowed",
+                SecurityMiddleware::SEVERITY_MEDIUM,
+                $this->incidentContext(['country' => $country], $server, $ip),
+                $userId
+            );
+        }
+
+        if ($mode === 'monitor') {
+            return null;
+        }
+
+        if ($mode === 'challenge') {
+            return self::deny(403, 'challenge_required', 'Additional verification is required.', 0, $this->publicFindings(['country_blocked']));
+        }
+
+        return self::deny(403, 'country_blocked', 'This country is not allowed.', 0, $this->publicFindings(['country_blocked']));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function countryCodes(mixed $value, string $key): array
+    {
+        if ($value === null) {
+            return [];
+        }
+
+        if (!is_array($value)) {
+            throw new ConfigurationException("Configuration key '{$key}' must be an array of ISO country codes.");
+        }
+
+        $codes = [];
+
+        foreach ($value as $code) {
+            if (!is_string($code) || preg_match('/^[A-Za-z]{2}$/', trim($code)) !== 1) {
+                throw new ConfigurationException("Configuration key '{$key}' must contain two-letter ISO country codes.");
+            }
+
+            $codes[] = strtoupper(trim($code));
+        }
+
+        return array_values(array_unique($codes));
+    }
+
+    /**
+     * @param array<string, mixed> $server
+     * @return array{blocked: bool, status: int, reason: string, detail: string, score: int, findings: list<string>}|null
+     */
+    private function inspectCrawler(array $server, string $ip, string $mode, ?int $userId): ?array
+    {
+        if (!$this->config->nestedBool('crawler_verification.enabled', false)) {
+            return null;
+        }
+
+        $userAgent = $server['HTTP_USER_AGENT'] ?? '';
+
+        if (!is_string($userAgent) || $userAgent === '') {
+            return null;
+        }
+
+        if (!$this->crawlerVerifier instanceof CrawlerVerifier) {
+            $this->crawlerVerifier = new CrawlerVerifier(new SystemDnsResolver());
+        }
+
+        if ($this->crawlerVerifier->verify($ip, $userAgent) !== false) {
+            return null;
+        }
+
+        if ($mode !== 'monitor' || $this->canJournal($ip)) {
+            $this->middleware->recordIncident(
+                $ip,
+                'spoofed_crawler',
+                'Crawler User-Agent failed FCrDNS verification',
+                SecurityMiddleware::SEVERITY_MEDIUM,
+                $this->incidentContext(['ua' => mb_substr($userAgent, 0, 120)], $server, $ip),
+                $userId
+            );
+        }
+
+        if ($mode === 'monitor') {
+            return null;
+        }
+
+        if ($mode === 'challenge') {
+            return self::deny(403, 'challenge_required', 'Additional verification is required.', 0, $this->publicFindings(['spoofed_crawler']));
+        }
+
+        $this->middleware->blockIp($ip, 'Spoofed crawler User-Agent', SecurityMiddleware::SEVERITY_MEDIUM);
+
+        return self::deny(403, 'spoofed_crawler', 'The crawler signature could not be verified.', 0, $this->publicFindings(['spoofed_crawler']));
+    }
+
+    /**
+     * @param array<string, mixed> $server
+     */
+    private function isWhitelistedPath(array $server): bool
+    {
+        if ($this->whitelistedPaths->isEmpty()) {
+            return false;
+        }
+
+        $uri = $server['REQUEST_URI'] ?? null;
+
+        if (!is_string($uri) || $uri === '') {
+            return false;
+        }
+
+        return $this->whitelistedPaths->matchesRequestUri($uri);
     }
 
     private function score(string $path, int $default): int

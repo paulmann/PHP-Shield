@@ -6,6 +6,7 @@ namespace Deynekin\PhpShield\Middleware;
 
 use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\Ip\CidrMatcher;
+use Deynekin\PhpShield\Ip\IpRangeList;
 use Deynekin\PhpShield\Storage\BlockStoreInterface;
 use Deynekin\PhpShield\Storage\FailedAttemptStoreInterface;
 use Deynekin\PhpShield\Storage\MaintenanceStoreInterface;
@@ -60,6 +61,8 @@ class SecurityMiddleware
      */
     private readonly array $trustedIps;
 
+    private readonly IpRangeList $blockedRanges;
+
     /**
      * @param array<string, mixed> $config
      */
@@ -69,6 +72,12 @@ class SecurityMiddleware
     ) {
         $this->config = Config::fromArray($config);
         $this->trustedIps = $this->validateTrustedIps($this->config->stringList('trusted_ips'));
+        $this->blockedRanges = new IpRangeList($this->config->stringList('blocked_ranges'));
+    }
+
+    public function blockedRanges(): IpRangeList
+    {
+        return $this->blockedRanges;
     }
 
     /**
@@ -112,6 +121,10 @@ class SecurityMiddleware
     {
         if ($ip === '' || $this->isTrustedIp($ip)) {
             return false;
+        }
+
+        if (!$this->blockedRanges->isEmpty() && $this->blockedRanges->contains($ip)) {
+            return true;
         }
 
         return $this->store->isPermanentlyBlocked($ip) || $this->store->isBlocked($ip);

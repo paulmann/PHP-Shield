@@ -51,7 +51,7 @@ flowchart TD
     SCORED -->|block_score and above| BLOCK3["block + incident"]
     BLOCK3 --> DENY403C["403 ip_reputation"]
     SCORED -->|flag_score and above| JOURNAL1["journal only"]
-    JOURNAL1 --> SCAN["payload scan: 6 rules over GET, POST, REQUEST_URI, raw body/JSON, headers"]
+    JOURNAL1 --> SCAN["payload scan: 14 rules over GET, POST, REQUEST_URI, raw body/JSON, headers"]
     SCORED -->|below, no data or outage| SCAN
     SCAN --> FINDING{"score"}
     FINDING -->|block mode, threshold reached| BLOCK4["journal + block"]
@@ -109,6 +109,7 @@ $decision = $shield->inspect($_GET + $_POST, $_SERVER, $_SERVER['REQUEST_URI'] ?
 | Install it and get a first decision | [Getting started](01-Getting-Started.md) |
 | Know what every configuration key does | [Configuration reference](02-Configuration.md) |
 | Understand or tune detection | [Detection rules](03-Detection-Rules.md) |
+| Use GeoIP country blocking, passkeys, signed rule feed or the malware scanner | [Additional protections](16-Additional-Protections.md) |
 | Turn on AbuseIPDB reputation | [IP reputation](04-IP-Reputation.md) |
 | Understand modes and block lifetimes | [Modes and block lifetimes](05-Modes-and-Blocks.md) |
 | Work with blocks, incidents and counters | [State and storage](06-State-and-Storage.md) |
@@ -124,9 +125,9 @@ $decision = $shield->inspect($_GET + $_POST, $_SERVER, $_SERVER['REQUEST_URI'] ?
 
 ## Requirements
 
-- PHP 8.1 – 8.5, `ext-json`, `ext-mbstring`
+- PHP 8.5.14+, `ext-json`, `ext-mbstring`
 - Optional: `ext-mysqli` (MySQL storage and dashboard), `ext-redis` (Redis rate limiter),
-  `ext-curl` (reputation lookups)
+  `ext-curl` (reputation and breached-password lookups)
 
 ## Elsewhere
 

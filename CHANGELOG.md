@@ -5,6 +5,35 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-21
+
+### Added
+
+- **Detection parity with iya.ru ThreatDetection and Wordfence-style request rules:** eight new rules — `xxe`, `ssti`, `nosql_injection`, `deserialization`, `webshell`, `header_injection`, `ssrf` and `probe_path` — covering XML external entities, template injection, NoSQL operators, unsafe deserialization, webshell signatures, CRLF header splitting, SSRF/cloud metadata probes and scanner probe paths.
+- **Advanced IP blocking and whitelisting:** `blocked_ranges` accepts exact addresses, CIDR, IPv4 wildcard/group ranges (`192.0.2.*`, `192.0.2.[1-100]`) and linear ranges; canonical `whitelisted_paths` skips payload/header scanning only for exact or `*` matches while rate limits, blocks, GeoIP, crawlers and reputation still apply.
+- **GeoIP country blocking:** `GeoIp\CsvCountryResolver` (IPv4/IPv6 CIDR,ISO CSV) with `geoip.blocked_countries` / `allowed_countries`; unknown countries fail open and `monitor`/`challenge` modes are honoured.
+- **Crawler verification:** `Ip\CrawlerVerifier` performs forward-confirmed reverse DNS for major search/preview crawlers, caches results and journals/blocks spoofed crawler signatures.
+- **Signed external rule feed:** `Detection\RuleFeed` + `Detection\DynamicRegexRule` verify Ed25519-signed JSON envelopes, validate PCRE rules and read only `rule_feed.cache_file` on the request path; `tools/rules-feed.php` refreshes the cache.
+- **WebAuthn / passkeys:** `Support\WebAuthn` builds registration/authentication options and verifies ES256/RS256 attestations and assertions with challenge, origin, RP ID and signature-counter checks.
+- **Login and password hardening:** optional HIBP k-anonymity check (`ThreatIntel\BreachedPasswordChecker`, `admin.reject_breached_passwords`), `Support\PasswordPolicy` and `Support\PasswordHasher` (Argon2id).
+- **SSRF protection:** `Ip\SsrfGuard` validates outbound URLs and resolved addresses; `CurlTransport` pins checked public addresses with `CURLOPT_RESOLVE`, disables environment proxies and validates headers.
+- **Malware/webshell scanner:** `Scanner\MalwareScanner` and read-only CLI `tools/malware-scan.php`.
+- 55 new tests (277 tests total, 752 assertions).
+
+### Changed
+
+- **Breaking:** PHP 8.5.14+ is required (`composer.json` requires `php >= 8.5.14`; CI runs PHP 8.5.14). PHPStan 2.2+; code uses typed class constants, `#[\Override]` and the pipe operator.
+- `SecurityMiddleware` validates `blocked_ranges` eagerly and exposes `blockedRanges()`; `ShieldFactory::create()` wires the crawler verifier and `createWithComponents()` accepts a GeoIP resolver.
+- `whitelisted_paths` matching is canonical and fails closed on `%`-encoded, dot-segment, repeated-slash, backslash, control-character or non-origin-form URIs.
+- `CurlTransport` resolves and pins checked public addresses, rejects non-HTTPS targets, disables environment proxies, validates request header names/values and no longer calls deprecated `curl_close()`.
+- New configuration blocks `geoip` and `rule_feed` (both disabled by default) and optional `admin.reject_breached_passwords` (disabled by default).
+
+### Fixed
+
+- **Security:** HIBP cache failures no longer break admin login (fail open on cache errors while still using a valid provider answer); outbound requests are pinned to the checked IP addresses to prevent DNS rebinding; header CRLF injection is rejected before cURL is called.
+- **PHP 8.5:** removed the deprecated `curl_close()` call; `str_getcsv()` passes explicit escape parameter; tests are clean of deprecation warnings.
+- `IpRangeList::contains()` canonicalises IPv4-mapped IPv6 addresses before matching.
+
 ## [2.2.1] - 2026-12-20
 
 ### Changed
@@ -122,7 +151,7 @@ The rebranded release: the project formerly shipped as *SecurityMiddleware* is n
 - Default `rate_limit_block_duration` is 300 s, so a burst cannot lock out a shared address for an hour.
 - Detection values are also scanned after URL decoding, `stripslashes` and NUL removal; `REQUEST_URI` is scanned.
 - Block expiries are computed by the database (`NOW()`, `DATE_ADD`), removing a PHP/MySQL time-zone dependency.
-- CI matrix extended to PHP 8.5; the coding-standard step is mandatory again.
+- CI matrix extended to PHP 8.5.14; the coding-standard step is mandatory again.
 - `ext-curl` documented as the transport for reputation lookups.
 - **Breaking:** `BlockStoreInterface::block()` takes a `$severity` argument; `countIncidents()` and `getRecentIncidents()` are required.
 - **Breaking:** `SecurityMiddleware::isRequestAllowed()` moved to `Shield`.
@@ -161,7 +190,8 @@ The rebranded release: the project formerly shipped as *SecurityMiddleware* is n
 
 - Initial modular release: detection rules, score-based blocking, modes, safe IP resolution, admin dashboard, payload redaction.
 
-[Unreleased]: https://github.com/paulmann/PHP-Shield/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/paulmann/PHP-Shield/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/paulmann/PHP-Shield/compare/v2.2.1...v3.0.0
 [2.2.1]: https://github.com/paulmann/PHP-Shield/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/paulmann/PHP-Shield/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/paulmann/PHP-Shield/compare/v2.0.0...v2.1.0

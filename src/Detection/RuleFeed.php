@@ -1,0 +1,187 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Deynekin\PhpShield\Detection;
+
+use Deynekin\PhpShield\Exception\ConfigurationException;
+use Deynekin\PhpShield\Exception\ThreatIntelException;
+use Deynekin\PhpShield\Support\Config;
+use Deynekin\PhpShield\ThreatIntel\CurlTransport;
+use Deynekin\PhpShield\ThreatIntel\HttpTransportInterface;
+use Throwable;
+
+/**
+ * Signed external detection-rule feed. The request path only verifies and
+ * reads the cached envelope; network updates run from tools/rules-feed.php.
+ */
+final class RuleFeed
+{
+    public function __construct(
+        private readonly string $feedUrl,
+        private readonly string $cacheFile,
+        private readonly string $publicKeyBase64,
+        private readonly int $maxRules = 200,
+        private readonly float $timeout = 2.0,
+        private readonly ?HttpTransportInterface $transport = null
+    ) {
+        $key = base64_decode($publicKeyBase64, true);
+
+        if ($feedUrl === '' || $cacheFile === '' || $key === false || strlen($key) !== 32) {
+            throw new ConfigurationException(
+                'Configuration keys rule_feed.url, rule_feed.cache_file and rule_feed.public_key must be set to valid values.'
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     */
+    public static function create(array $config, ?HttpTransportInterface $transport = null): ?self
+    {
+        $cfg = Config::fromArray($config);
+
+        if (!$cfg->nestedBool('rule_feed.enabled', false)) {
+            return null;
+        }
+
+        return new self(
+            $cfg->nestedString('rule_feed.url', ''),
+            $cfg->nestedString('rule_feed.cache_file', ''),
+            $cfg->nestedString('rule_feed.public_key', ''),
+            max(1, min(1000, $cfg->nestedInt('rule_feed.max_rules', 200))),
+            max(1, $cfg->nestedInt('rule_feed.timeout', 2)),
+            $transport ?? new CurlTransport()
+        );
+    }
+
+    public function update(): int
+    {
+        if (!$this->transport instanceof HttpTransportInterface) {
+            throw ThreatIntelException::unavailable('rule feed', 'no HTTP transport configured');
+        }
+
+        $response = $this->transport->get($this->feedUrl, ['Accept' => 'application/json'], $this->timeout);
+
+        if ($response['status'] !== 200) {
+            throw ThreatIntelException::unavailable('rule feed', 'HTTP ' . $response['status']);
+        }
+
+        $rules = $this->parseEnvelope($response['body']);
+        $directory = dirname($this->cacheFile);
+
+        if (!is_dir($directory) && !@mkdir($directory, 0775, true) && !is_dir($directory)) {
+            throw new ConfigurationException('Rule feed cache directory is not writable: ' . $directory);
+        }
+
+        $temporary = @tempnam($directory, 'php-shield-rules-');
+
+        if ($temporary === false) {
+            throw new ConfigurationException('Rule feed cache file could not be created.');
+        }
+
+        if (@file_put_contents($temporary, $response['body'], LOCK_EX) === false || !@rename($temporary, $this->cacheFile)) {
+            @unlink($temporary);
+            throw new ConfigurationException('Rule feed cache file could not be written.');
+        }
+
+        @chmod($this->cacheFile, 0640);
+
+        return count($rules);
+    }
+
+    /**
+     * @return list<DynamicRegexRule>
+     */
+    public function rules(): array
+    {
+        if (!is_file($this->cacheFile) || !is_readable($this->cacheFile)) {
+            return [];
+        }
+
+        $raw = @file_get_contents($this->cacheFile);
+
+        if (!is_string($raw) || $raw === '') {
+            return [];
+        }
+
+        try {
+            return $this->parseEnvelope($raw);
+        } catch (Throwable $exception) {
+            error_log('PHP-Shield RuleFeed: ' . $exception->getMessage());
+
+            return [];
+        }
+    }
+
+    /**
+     * @return list<DynamicRegexRule>
+     */
+    private function parseEnvelope(string $raw): array
+    {
+        if (!function_exists('sodium_crypto_sign_verify_detached')) {
+            throw ThreatIntelException::unavailable('rule feed', 'the sodium extension is required');
+        }
+
+        $envelope = json_decode($raw, true, 8);
+
+        if (!is_array($envelope) || !is_string($envelope['payload'] ?? null) || !is_string($envelope['signature'] ?? null)) {
+            throw ThreatIntelException::unavailable('rule feed', 'invalid envelope');
+        }
+
+        $payload = self::base64UrlDecode($envelope['payload']);
+        $signature = self::base64UrlDecode($envelope['signature']);
+        $key = base64_decode($this->publicKeyBase64, true);
+
+        if ($payload === null || $signature === null || $signature === '' || $key === false || strlen($key) !== 32) {
+            throw ThreatIntelException::unavailable('rule feed', 'invalid payload or signature encoding');
+        }
+
+        if (strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES) {
+            throw ThreatIntelException::unavailable('rule feed', 'invalid signature length');
+        }
+
+        if (!sodium_crypto_sign_verify_detached($signature, $payload, $key)) {
+            throw ThreatIntelException::unavailable('rule feed', 'signature verification failed');
+        }
+
+        $document = json_decode($payload, true, 16);
+
+        if (!is_array($document) || !isset($document['rules']) || !is_array($document['rules'])) {
+            throw ThreatIntelException::unavailable('rule feed', 'payload has no rules list');
+        }
+
+        if (count($document['rules']) > $this->maxRules) {
+            throw ThreatIntelException::unavailable('rule feed', 'payload exceeds max_rules');
+        }
+
+        $rules = [];
+        $seen = [];
+
+        foreach ($document['rules'] as $entry) {
+            $rule = DynamicRegexRule::fromArray($entry);
+
+            if (isset($seen[$rule->getName()])) {
+                throw ThreatIntelException::unavailable('rule feed', 'duplicate rule name: ' . $rule->getName());
+            }
+
+            $seen[$rule->getName()] = true;
+            $rules[] = $rule;
+        }
+
+        return $rules;
+    }
+
+    public static function base64UrlDecode(string $value): ?string
+    {
+        $remainder = strlen($value) % 4;
+
+        if ($remainder !== 0) {
+            $value .= str_repeat('=', 4 - $remainder);
+        }
+
+        $decoded = base64_decode(strtr($value, '-_', '+/'), true);
+
+        return $decoded === false ? null : $decoded;
+    }
+}

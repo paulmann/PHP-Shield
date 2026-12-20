@@ -19,6 +19,14 @@ class RuleFactory
         'path_traversal' => PathTraversalRule::class,
         'file_inclusion' => FileInclusionRule::class,
         'suspicious_header' => SuspiciousHeaderRule::class,
+        'xxe' => XxeRule::class,
+        'ssti' => SstiRule::class,
+        'nosql_injection' => NoSqlInjectionRule::class,
+        'deserialization' => DeserializationRule::class,
+        'webshell' => WebshellRule::class,
+        'header_injection' => HeaderInjectionRule::class,
+        'ssrf' => SsrfRule::class,
+        'probe_path' => ProbePathRule::class,
     ];
 
     /**

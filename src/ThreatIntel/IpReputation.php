@@ -29,7 +29,7 @@ final class IpReputation
     }
 
     /**
-     * @param array<string, mixed> $data the `data` object of the API response
+     * @param array<array-key, mixed> $data the `data` object of the API response
      */
     public static function fromApiData(array $data, string $provider, int $fetchedAt): self
     {
@@ -51,7 +51,7 @@ final class IpReputation
     /**
      * Rebuild from a cached array (see toArray()).
      *
-     * @param array<string, mixed> $row
+     * @param array<array-key, mixed> $row
      */
     public static function fromArray(array $row): ?self
     {
@@ -99,7 +99,7 @@ final class IpReputation
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param array<array-key, mixed> $data
      */
     private static function stringValue(array $data, string $key): string
     {
@@ -109,7 +109,7 @@ final class IpReputation
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param array<array-key, mixed> $data
      */
     private static function intValue(array $data, string $key): int
     {
@@ -123,7 +123,7 @@ final class IpReputation
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param array<array-key, mixed> $data
      */
     private static function boolValue(array $data, string $key): bool
     {

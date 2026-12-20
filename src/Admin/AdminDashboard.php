@@ -13,6 +13,7 @@ use Deynekin\PhpShield\Storage\TotpReplayStoreInterface;
 use Deynekin\PhpShield\Support\Config;
 use Deynekin\PhpShield\Support\PayloadRedactor;
 use Deynekin\PhpShield\Support\Totp;
+use Deynekin\PhpShield\ThreatIntel\BreachedPasswordChecker;
 use Throwable;
 
 /**
@@ -51,7 +52,8 @@ final class AdminDashboard
         array $config = [],
         ?SessionInterface $session = null,
         private readonly ?RateLimiterInterface $rateLimiter = null,
-        private readonly ?string $clientIp = null
+        private readonly ?string $clientIp = null,
+        private readonly ?BreachedPasswordChecker $breachedPasswordChecker = null
     ) {
         $this->config = Config::fromArray($config);
         $this->validateTotpConfiguration();
@@ -155,6 +157,17 @@ final class AdminDashboard
             if ($counter === null || !$this->claimTotpCounter($totpSecret, $counter)) {
                 return $this->rejectInvalidCredentials($username);
             }
+        }
+
+        if ($this->config->nestedBool('admin.reject_breached_passwords', false)
+            && $this->breachedPasswordChecker instanceof BreachedPasswordChecker
+            && $this->breachedPasswordChecker->isBreached($password) === true
+        ) {
+            $this->registerFailure();
+            $this->lastAuthError = 'breached_password';
+            $this->auditLoginFailure($username, 'breached_password');
+
+            return false;
         }
 
         if ($this->blockStore instanceof AdminLoginStoreInterface) {

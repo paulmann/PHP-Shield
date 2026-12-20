@@ -4,12 +4,12 @@
 
 | Requirement | Why |
 |---|---|
-| PHP 8.1 – 8.5 | the package targets the supported matrix, CI runs every version |
+| PHP 8.5.14+ | requires PHP 8.5.14, CI runs PHP 8.5.14 |
 | `ext-json` | payload scanning, incident context, dashboard responses |
 | `ext-mbstring` | multibyte-safe payload inspection |
 | `ext-mysqli` (optional) | MySQL block store, database rate limiter, dashboard |
 | `ext-redis` (optional) | Redis rate limiter for concurrent traffic |
-| `ext-curl` (optional) | AbuseIPDB.com / AbuseIPDB.ru reputation lookups |
+| `ext-curl` (optional) | AbuseIPDB.com / AbuseIPDB.ru reputation and Have I Been Pwned breached-password lookups |
 
 ## Install
 
@@ -65,7 +65,7 @@ tuning.
 | `findings` | string[] | rule names, or `ip_reputation:<provider>` |
 
 Reasons: `ip_blocked`, `too_many_failures`, `rate_limited`, `ip_reputation`, `threat_detected`,
-`challenge_required`, `suspicious_user_agent`.
+`challenge_required`, `suspicious_user_agent`, `spoofed_crawler`, `country_blocked`.
 
 `isRequestAllowed()` returns the same decision reduced to a boolean.
 
@@ -76,12 +76,15 @@ The order is fixed and intentional — a cheap check never runs after an expensi
 1. master switch `enabled` → allow;
 2. trusted address → allow, never blocked, never counted;
 3. active block → deny 403 `ip_blocked`;
-4. failed-attempt counter over `max_failed_attempts` → block once, deny 403;
-5. rate limits → deny 429 `rate_limited` (journaled in `monitor`);
-6. IP reputation → block, journal or ignore;
-7. payload scan (GET, POST, `REQUEST_URI`) → score, journal, block, allow;
-8. header scan (User-Agent) → journal or block;
-9. allow.
+4. GeoIP country policy (when enabled) → deny 403 `country_blocked` or challenge;
+5. crawler verification (when enabled) → deny 403 `spoofed_crawler` or challenge;
+6. failed-attempt counter over `max_failed_attempts` → block once, deny 403;
+7. rate limits → deny 429 `rate_limited` (journaled in `monitor`);
+8. IP reputation → block, journal or ignore;
+9. `whitelisted_paths` (strict canonical paths) → skip steps 10–11;
+10. payload scan (GET, POST, `REQUEST_URI`) → score, journal, block, allow;
+11. header scan (User-Agent) → journal or block;
+12. allow.
 
 ## Where the state goes
 

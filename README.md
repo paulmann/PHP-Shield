@@ -7,9 +7,9 @@
 **English** · [Русский](README.ru.md) · [Deutsch](README.de.md) · [Español](README.es.md) · [中文](README.zh.md) · [हिन्दी](README.hi.md)
 
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
-[![PHP Version](https://img.shields.io/badge/php-8.1--8.5-blue)](https://php.net)
+[![PHP Version](https://img.shields.io/badge/php-8.5.14%2B-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-184-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-277-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
@@ -51,7 +51,7 @@ It combines four layers:
 
 Two rules shape every decision:
 
-- **A single finding never bans anyone.** Scores accumulate and only a total above `block_threshold` blocks. An operator, not a regex, decides on a permanent block.
+- **A single finding never causes a permanent ban.** Payload-rule scores accumulate and block above `block_threshold`; high-confidence signatures can cross it alone and produce a temporary block. An operator, not a regex, decides on a permanent block.
 - **Nothing fails closed on infrastructure trouble.** A database or API outage means "no data", not "deny" — see [ADR-006](docs/adr.md).
 
 What the shield is **not**: a replacement for prepared statements, output escaping, CSP, authentication or session security. It buys time and visibility; it does not fix application defects.
@@ -80,7 +80,7 @@ flowchart TD
     SCORED -->|block_score and above| BLOCK3["block + incident"]
     BLOCK3 --> DENY403C["403 ip_reputation"]
     SCORED -->|flag_score and above| JOURNAL1["journal only"]
-    JOURNAL1 --> SCAN["payload scan: 6 rules over GET, POST, REQUEST_URI"]
+    JOURNAL1 --> SCAN["payload scan: 14 rules over GET, POST, REQUEST_URI"]
     SCORED -->|below, no data or outage| SCAN
     SCAN --> FINDING{"score"}
     FINDING -->|block mode, threshold reached| BLOCK4["journal + block"]
@@ -112,8 +112,8 @@ The mode branches sit next to the score, not at the top, because `monitor` and `
 
 ## Requirements
 
-- PHP 8.1 – 8.5, `ext-json`, `ext-mbstring`
-- Optional: `ext-mysqli` (MySQL storage, admin), `ext-redis` (Redis rate limiter), `ext-curl` (IP reputation)
+- PHP 8.5.14+, `ext-json`, `ext-mbstring`
+- Optional: `ext-mysqli` (MySQL storage, admin), `ext-redis` (Redis rate limiter), `ext-curl` (IP reputation and breached-password lookups)
 
 ## Install
 
@@ -171,9 +171,9 @@ $shield = ShieldFactory::createWithComponents(
 ]
 ```
 
-Reasons: `ip_blocked`, `too_many_failures`, `rate_limited`, `ip_reputation`, `threat_detected`, `challenge_required`, `suspicious_user_agent`.
+Reasons: `ip_blocked`, `too_many_failures`, `rate_limited`, `ip_reputation`, `threat_detected`, `challenge_required`, `suspicious_user_agent`, `spoofed_crawler`.
 
-The order of checks is fixed and intentional: master switch → trusted address (never blocked, never counted) → active block → failed-attempt counter → rate limits → IP reputation → payload scan → header scan → allow.
+The order of checks is fixed and intentional: master switch → trusted address (never blocked, never counted) → active block → crawler verification (when enabled) → failed-attempt counter → rate limits → IP reputation → whitelisted-path check → payload scan → header scan → allow.
 
 If you only need a boolean, call `isRequestAllowed()` with the same arguments.
 
@@ -243,8 +243,18 @@ Behaviour that matters in production:
 | `path_traversal` | path | 60–95 | repeated `../`, `/etc/passwd`, `.ssh`, `/proc/self`, encoded traversal, `.htaccess` |
 | `file_inclusion` | inclusion | 60–90 | remote includes, `php://`, `data://`, `expect://`, `phar://`, `zip://` wrappers |
 | `suspicious_header` | headers | 60–70 | scanner User-Agents (sqlmap, nikto, nmap, nuclei, ffuf, …) |
+| `xxe` | injection | 55–75 | XML external entities (`<!ENTITY`, `SYSTEM "file://…"`) |
+| `ssti` | injection | 35–75 | template injection (`{{7*7}}`, `__class__` chains, `{% include %}`) |
+| `nosql_injection` | injection | 45–55 | `$ne`/`$where` operators, JSON operator payloads, `__proto__` |
+| `deserialization` | injection | 55–80 | PHP serialized objects, Java streams, gadget class names |
+| `webshell` | webshell | 70–85 | webshell names, `eval(base64_decode())`, superglobal execution |
+| `header_injection` | headers | 55–70 | CRLF/`%0d%0a` header splitting |
+| `ssrf` | ssrf | 55–75 | cloud metadata, `gopher://`/`dict://`, private-network URLs |
+| `probe_path` | probe | 25–60 | `/.env`, `/.git/`, `wp-admin`, phpMyAdmin, dump/backup files |
 
 Values are scanned as received and after up to three decode passes (URL decoding, `stripslashes`, HTML entities, NUL stripping), plus parameter names, the raw `REQUEST_URI`, the raw body/JSON (up to `max_body_scan_bytes`), and the headers listed in `scan_headers`. One finding per rule and field is recorded, so a twice-encoded payload cannot inflate its score.
+
+Additional layers — GeoIP country blocking, signed external rule feed, FCrDNS crawler verification, SSRF-pinned outbound transport, Argon2id and breached-password helpers, and the read-only malware scanner — are documented in [Additional protections](https://github.com/paulmann/PHP-Shield/wiki/16-Additional-Protections).
 
 ### Custom rules
 
@@ -388,7 +398,7 @@ Design decisions, alternatives and their consequences are recorded in [docs/adr.
 ## Testing
 
 ```bash
-composer test          # PHPUnit, 222 tests, no database needed
+composer test          # PHPUnit, 277 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
@@ -399,7 +409,7 @@ MYSQL_PWD=... php -d extension=mysqli tools/db-selftest.php php_shield_test
 ABUSEIPDB_API_KEY=your-key php tools/live-abuseipdb.php 8.8.8.8
 ```
 
-CI runs PHP 8.1 – 8.5, PHPUnit, PHPStan level max, the coding standard and a syntax check of every PHP file.
+CI runs PHP 8.5.14, PHPUnit, PHPStan level max, the coding standard and a syntax check of every PHP file.
 
 ## Production checklist
 
