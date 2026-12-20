@@ -20,6 +20,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 - **V-09** — the `CASE WHEN … THEN` SQL pattern uses a possessive bounded quantifier, removing the backtracking path on long unterminated input; a long-tail regression test pins it.
 - **V-10** — a declared `Content-Length` greater than `max_body_scan_bytes` skips the `php://input` read entirely; unknown or within-limit lengths keep the existing bounded scan.
 - **V-11** — `IpResolver::normalize()` canonicalizes addresses via `inet_ntop(inet_pton())` and maps IPv4-mapped IPv6 (`::ffff:1.2.3.4`) to plain IPv4 (`1.2.3.4`), so both forms share one block/incident key. Migration note for existing rows is in `migrations/schema.sql`.
+- **V-12** — the MySQL rate limiter now uses weighted two-bucket sliding windows (one row per key/window bucket) and Redis updates the window hash and TTL atomically in one Lua script, removing the boundary burst and the `INCR`/`EXPIRE` race. Both keep their fail-open `allow()` and fail-closed `allowStrict()` paths.
 
 ## [2.2.0] - 2026-12-20
 

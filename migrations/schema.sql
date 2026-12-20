@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS php_shield_totp_counters (
     updated_at DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Fixed-window rate limit counters: one row per key and window.
+-- Sliding-window rate limit buckets: one row per key and window bucket.
+-- The previous bucket is weighted by the time left in the current window.
 -- The 2.1 table php_shield_rate_limit held one row per request and is no
 -- longer written; it can be dropped after upgrading.
 CREATE TABLE IF NOT EXISTS php_shield_rate_counters (

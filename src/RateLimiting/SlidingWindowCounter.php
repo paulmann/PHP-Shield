@@ -1,0 +1,65 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Deynekin\PhpShield\RateLimiting;
+
+/**
+ * Weighted two-bucket sliding-window arithmetic shared by the rate limiters.
+ *
+ * The previous bucket's hits are weighted by the fraction of the window still
+ * remaining; at a window boundary the weight is 1, so a full previous bucket
+ * does not give the caller a second full allowance.
+ */
+final class SlidingWindowCounter
+{
+    public static function windowStart(int $now, int $windowSeconds): int
+    {
+        $windowSeconds = max(1, $windowSeconds);
+
+        return $now - ($now % $windowSeconds);
+    }
+
+    public static function weightedHits(
+        int $currentHits,
+        int $previousHits,
+        int $windowSeconds,
+        int $elapsedSeconds
+    ): float {
+        $windowSeconds = max(1, $windowSeconds);
+        $elapsedSeconds = max(0, min($windowSeconds, $elapsedSeconds));
+
+        return $currentHits + $previousHits * (($windowSeconds - $elapsedSeconds) / $windowSeconds);
+    }
+
+    public static function allows(
+        int $currentHits,
+        int $previousHits,
+        int $windowSeconds,
+        int $elapsedSeconds,
+        int $limit
+    ): bool {
+        $windowSeconds = max(1, $windowSeconds);
+        $elapsedSeconds = max(0, min($windowSeconds, $elapsedSeconds));
+
+        // Integer form of current + previous * (window - elapsed) / window <= limit.
+        return $currentHits * $windowSeconds + $previousHits * ($windowSeconds - $elapsedSeconds)
+            <= max(1, $limit) * $windowSeconds;
+    }
+
+    public static function remaining(
+        int $currentHits,
+        int $previousHits,
+        int $windowSeconds,
+        int $elapsedSeconds,
+        int $limit
+    ): int {
+        $windowSeconds = max(1, $windowSeconds);
+        $elapsedSeconds = max(0, min($windowSeconds, $elapsedSeconds));
+        $available = max(1, $limit) * $windowSeconds
+            - $currentHits * $windowSeconds
+            - $previousHits * ($windowSeconds - $elapsedSeconds);
+
+        return $available > 0 ? intdiv($available, $windowSeconds) : 0;
+    }
+}
