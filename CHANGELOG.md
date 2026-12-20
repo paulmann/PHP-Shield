@@ -13,6 +13,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 - **V-02** — admin login failures and lockout now live server-side in `php_shield_admin_login_attempts` (survives session loss); admin login rate limiting is fail-closed when the limiter backend errors and answers 503 while logging the outage. The session lockout remains as defense in depth.
 - **V-03** — TOTP time-steps are single-use. The highest accepted counter is claimed atomically in `php_shield_totp_counters` (session fallback for custom block stores); replayed codes are rejected even in a fresh session, while the next counter is accepted.
 - **V-04** — `X-Real-IP` is used only as a fallback when `X-Forwarded-For` is absent; the resolver documentation now requires edge proxies to overwrite both forwarding headers.
+- **V-05** — `PHP_SHIELD_CONFIG` is resolved through `realpath()` and must stay inside the project (or inside the operator-set `PHP_SHIELD_CONFIG_DIR`); rejected overrides fail loudly instead of loading an arbitrary PHP file.
 
 ## [2.2.0] - 2026-12-20
 

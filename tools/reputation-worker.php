@@ -18,12 +18,25 @@ declare(strict_types=1);
 require __DIR__ . '/../vendor/autoload.php';
 
 use Deynekin\PhpShield\Exception\ThreatIntelException;
+use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\ShieldFactory;
+use Deynekin\PhpShield\Support\ConfigPath;
 
-$configFile = getenv('PHP_SHIELD_CONFIG');
-$configPath = is_string($configFile) && $configFile !== '' ? $configFile : __DIR__ . '/../config/default.php';
+$projectRoot = dirname(__DIR__);
 
-$config = is_file($configPath) ? require $configPath : [];
+try {
+    $configPath = ConfigPath::resolve(
+        $projectRoot,
+        $projectRoot . '/config/default.php',
+        getenv('PHP_SHIELD_CONFIG'),
+        getenv('PHP_SHIELD_CONFIG_DIR')
+    );
+} catch (ConfigurationException $exception) {
+    fwrite(STDERR, 'Invalid PHP_SHIELD_CONFIG: ' . $exception->getMessage() . "\n");
+    exit(2);
+}
+
+$config = require $configPath;
 
 if (!is_array($config)) {
     $config = [];
