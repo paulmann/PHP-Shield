@@ -21,13 +21,15 @@ name to `inspect()` gets separate budgets for `/login` and `/api/search`.
 
 | Backend | Mechanism | Strength | Weakness |
 |---|---|---|---|
-| `DatabaseRateLimiter` | one atomic `INSERT ... ON DUPLICATE KEY UPDATE` fixed-window counter on `php_shield_rate_counters` (one row per key and window) | no extra service, survives restarts, bounded table size | fixed window rather than sliding; the read after the increment can lag a concurrent request |
-| `RedisRateLimiter` | atomic `INCR` + `EXPIRE` | exact under concurrency, fast | one more service; fails open if Redis is unreachable |
+| `DatabaseRateLimiter` | weighted two-bucket sliding window on `php_shield_rate_counters`: one atomic `INSERT ... ON DUPLICATE KEY UPDATE` row per key and window bucket; the previous bucket is weighted by the time left in the current window | no extra service, survives restarts, avoids the fixed-window boundary burst; one row per key per window | the read after the increment can lag a concurrent request and the weighting is an approximation, not an exact timestamp log |
+| `RedisRateLimiter` | one atomic Lua script updates a hash per limiter key (`w` window start, `c` current hits, `p` previous hits) and its TTL; the previous bucket is weighted by `SlidingWindowCounter` | atomic, fast, same sliding-window semantics as MySQL, old string-format keys are discarded safely | one more service; frontend failures still fail open if Redis is unreachable |
 
 Choose the database limiter for low and medium traffic and a single web node. Move to Redis as soon as
 two PHP workers can accept requests at the same moment and precision matters — which is most
 production sites. The database counters are keyed by a hash when a key exceeds 191 bytes, and one row
-is kept per key per window instead of one row per request.
+is kept per key per window bucket instead of one row per request. At a window boundary the previous
+bucket's count is weighted by the remaining fraction of the window, so a caller cannot get a second
+full allowance by straddling the boundary.
 
 ```php
 $config['rate_limiter'] = 'redis';
@@ -60,6 +62,14 @@ DELETE FROM php_shield_rate_counters WHERE window_start < UNIX_TIMESTAMP(NOW()) 
 ```
 
 The Redis limiter needs no maintenance: entries expire on their own.
+
+## Fail-open visitors, fail-closed admin login
+
+`allow()` is the visitor-facing contract: on a storage error the built-in limiters log the problem
+and return true. `allowStrict()` (from `StrictRateLimiterInterface`) lets the backend error surface;
+`AdminDashboard` uses it for the login throttle, logs the outage and refuses the login, and
+`public/admin/index.php` answers 503. Custom limiters that only implement `RateLimiterInterface`
+still work; throwing from `allow()` is also caught and treated as fail-closed on the admin path.
 
 ## Tuning notes
 

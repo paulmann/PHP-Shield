@@ -15,7 +15,8 @@ use Deynekin\PhpShield\Exception\ConfigurationException;
  * Reading the left-most entry instead would let any client choose its own IP.
  *
  * X-Real-IP is a fallback used only when X-Forwarded-For is absent. An edge
- * proxy must overwrite (not append or pass through) both headers.
+ * proxy must overwrite X-Real-IP rather than append or pass it through; the
+ * standard append model for X-Forwarded-For is handled by the walk above.
  */
 class IpResolver
 {

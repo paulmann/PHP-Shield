@@ -13,8 +13,8 @@ It shows:
 | Control | Behaviour |
 |---|---|
 | Authentication | `admin.username` plus `admin.password_hash`; an empty hash disables login entirely |
-| Two-factor authentication | optional TOTP (`admin.totp_secret`, RFC 6238, 30 s, 6 digits) enforced when configured |
-| Login throttling | IP throttle through the rate limiter (`admin.login_limit` / `admin.login_window`, 5 attempts per 300 s) plus the session lockout (5 failures → 5 min) |
+| Two-factor authentication | optional TOTP (`admin.totp_secret`, RFC 6238, 30 s, 6 digits) enforced when configured; secret must be valid base32 decoding to ≥16 bytes, and each time-step is single-use via `php_shield_totp_counters` |
+| Login throttling | IP throttle through the rate limiter (`admin.login_limit` / `admin.login_window`, 5 attempts per 300 s) is fail-closed for admin login; a persistent server-side lockout in `php_shield_admin_login_attempts` (5 failures → 5 min, survives cookie loss) plus the session lockout as defense in depth |
 | Session | id regenerated on login, strict session mode, idle timeout `admin.session_timeout` (1 h) |
 | Cookie | `HttpOnly`, `SameSite=Strict` by default, `Secure` on HTTPS |
 | CSRF | every POST, including login, carries a per-session token that rotates after each successful state change |
@@ -51,11 +51,18 @@ $config['admin'] = [
 `public/admin/index.php` reads `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME` from the environment; it
 refuses to start (HTTP 500) if any of them is missing or empty. `config/production.php` reads
 `PHP_SHIELD_ADMIN_HASH`, `PHP_SHIELD_ADMIN_TOTP_SECRET` and `PHP_SHIELD_ADMIN_ALLOWED_IPS`.
+An optional `PHP_SHIELD_CONFIG` override must resolve inside the project root (or inside
+`PHP_SHIELD_CONFIG_DIR`); otherwise the panel logs the rejection and returns 500. When the login
+limiter or persistent auth store fails, login is denied with 503 and logged; visitor traffic keeps
+the separate fail-open contract.
 
 ## Two-factor authentication
 
-Set `admin.totp_secret` to the base32 secret of an authenticator app. The login form then asks for a
-6-digit code; a wrong or missing code fails the login and counts toward the lockout. Leave the key
+Set `admin.totp_secret` to the base32 secret of an authenticator app (at least 16 decoded bytes). The
+login form then asks for a 6-digit code; a wrong, missing or replayed code fails the login and counts
+toward the lockout. The highest accepted time-step is stored per secret, so a captured code cannot be
+used again in the tolerance window even from a fresh session; a code from the next window works.
+An invalid base32 or too-short secret raises `ConfigurationException` at construction. Leave the key
 empty to disable 2FA.
 
 ## IP allowlist

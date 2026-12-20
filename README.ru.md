@@ -167,7 +167,7 @@ $shield = ShieldFactory::createWithComponents(
     'reason'   => 'threat_detected',    // machine-readable code
     'detail'   => '...',                // human-readable text
     'score'    => 90,                   // accumulated score
-    'findings' => ['xss', 'sql_injection'],
+    'findings' => ['security_policy_violation'], // rule names only when expose_findings=true
 ]
 ```
 
@@ -291,10 +291,10 @@ RuleFactory::register('my_rule', MyRule::class);
 
 | Бэкенд | Как считает | Когда использовать |
 |---|---|---|
-| `DatabaseRateLimiter` | один атомарный счётчик фиксированного окна на `php_shield_rate_counters` (одна строка на ключ и окно) | низкий и средний трафик; вызывайте `prune()` по расписанию |
-| `RedisRateLimiter` | атомарные `INCR` + `EXPIRE` | конкурентный трафик; при недоступности Redis работает fail open и пишет в лог |
+| `DatabaseRateLimiter` | взвешенное скользящее окно из двух корзин на `php_shield_rate_counters`: одна атомарная строка на ключ и корзину окна; предыдущая корзина взвешивается по оставшемуся времени текущего окна | низкий и средний трафик; вызывайте `prune()` по расписанию |
+| `RedisRateLimiter` | один атомарный Lua-скрипт обновляет хеш по ключу (начало окна, текущие и предыдущие попадания) и его TTL; предыдущая корзина взвешивается | конкурентный трафик; для посетителей сбой Redis — fail-open с логом, вход в админку — fail-closed |
 
-Ограничения по умолчанию — 60/минуту, 1 000/час и 10 000/сутки на адрес и эндпоинт. Оба бэкенда реализуют `RateLimiterInterface`, поэтому можно подключить уже имеющийся лимитер.
+Ограничения по умолчанию — 60/минуту, 1 000/час и 10 000/сутки на адрес и эндпоинт. Оба бэкенда реализуют `RateLimiterInterface` и `StrictRateLimiterInterface`, поэтому можно подключить уже имеющийся лимитер. Подробные имена правил не попадают в `findings`, пока не включён `expose_findings`; в журнале инцидентов они сохраняются всегда.
 
 ## API состояния
 
@@ -319,17 +319,17 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 Когда счётчик неудачных попыток достигает `max_failed_attempts` (25), следующий запрос с этого адреса блокируется один раз, а счётчик очищается.
 
-Таблицы: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. Все сроки истечения вычисляет база данных (`NOW()`, `DATE_ADD`), поэтому расхождение часовых поясов PHP и MySQL не может погасить свежую блокировку.
+Таблицы: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_admin_login_attempts`, `php_shield_totp_counters`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. Все сроки истечения вычисляет база данных (`NOW()`, `DATE_ADD`), поэтому расхождение часовых поясов PHP и MySQL не может погасить свежую блокировку.
 
 ## Панель администратора
 
 `public/admin/index.php` — статистика, активные блокировки, ручная блокировка и разблокировка, конфигурация с маскированием.
 
 - каждый POST, включая вход, несёт посессионный анти-CSRF токен, который ротируется после каждого успешного изменения состояния;
-- вход ограничен по частоте по IP через лимитер (`admin.login_limit` / `admin.login_window`) и по сессии (5 неудач → блокировка на 5 мин); идентификатор сессии перегенерируется при входе;
+- вход ограничен по частоте по IP через лимитер (`admin.login_limit` / `admin.login_window`); серверный счётчик неудач (`php_shield_admin_login_attempts`, 5 неудач → блокировка на 5 мин) переживает потерю сессии, а сессионная блокировка остаётся дополнительной защитой; при недоступности бэкенда вход в админку — fail-closed (503 + лог); идентификатор сессии перегенерируется при входе;
 - cookie сессии — `HttpOnly`, `SameSite=Strict`, `Secure` на HTTPS, включён строгий режим сессий;
 - дамп конфигурации маскирует пароли, токены и ключи перед отображением;
-- опциональная 2FA по TOTP (`admin.totp_secret`, RFC 6238, 30 с, 6 цифр) применяется, если задана;
+- опциональная 2FA по TOTP (`admin.totp_secret`, RFC 6238, 30 с, 6 цифр; корректный base32, декодируемый минимум в 16 байт) применяется, если задана; принятые временные шаги одноразовые (повтор из новой сессии отклоняется), некорректный секрет вызывает `ConfigurationException`;
 - действия администратора (вход, выход, блокировка, разблокировка) пишутся в журнал инцидентов как записи `admin_*` и показываются в панели;
 - панель требует `DB_HOST`, `DB_USER`, `DB_PASS` и `DB_NAME` из окружения (без отката на `root` или пустой пароль);
 - **IP-allowlist** (`admin.allowed_ips`, **по умолчанию выключен** и показывается предупреждением в панели) может ограничить панель известными сетями; адрес вне списка получает `403` до открытия соединения с БД.
@@ -342,7 +342,7 @@ php -r "echo password_hash('your-secret', PASSWORD_DEFAULT), PHP_EOL;"
 
 ## Обратные прокси и IP клиента
 
-`X-Forwarded-For` учитывается, только если `REMOTE_ADDR` входит в `trusted_proxies`, и цепочка читается **справа налево**, пропуская доверенные шаги:
+`X-Forwarded-For` учитывается, только если `REMOTE_ADDR` входит в `trusted_proxies`, и цепочка читается **справа налево**, пропуская доверенные шаги. Некорректный переход останавливает обход и возвращает `REMOTE_ADDR`; `X-Real-IP` используется только при отсутствии `X-Forwarded-For`:
 
 ```text
 X-Forwarded-For: 1.2.3.4, 203.0.113.9      (client-supplied, added by nginx)
@@ -375,7 +375,7 @@ src/
 ## Тестирование
 
 ```bash
-composer test          # PHPUnit, 184 tests, no database needed
+composer test          # PHPUnit, 222 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 

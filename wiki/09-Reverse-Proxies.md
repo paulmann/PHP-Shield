@@ -6,7 +6,9 @@ that address wrong does not merely produce bad statistics: it produces a bypass.
 ## The rule
 
 `X-Forwarded-For` is honoured **only** when `REMOTE_ADDR` is listed in `trusted_proxies`, and the chain
-is read **from right to left**, skipping trusted hops:
+is read **from right to left**, skipping trusted hops. An entry is accepted only when every hop to
+its right is a trusted proxy; a malformed or empty hop stops the walk and falls back to
+`REMOTE_ADDR`:
 
 ```text
 X-Forwarded-For: 1.2.3.4, 203.0.113.9      (1.2.3.4 was supplied by the client, 203.0.113.9 appended by nginx)
@@ -18,7 +20,9 @@ Reading the left-most entry — the intuitive reading — hands the client contr
 that forged address happens to match a `trusted_ips` entry, the whole shield is bypassed. This was a
 real defect in 1.x, fixed in 2.0.0 and pinned by `IpResolverTest`.
 
-`X-Real-IP` is handled the same way: only from a trusted proxy.
+`X-Real-IP` is used only from a trusted proxy **and only when `X-Forwarded-For` is absent**. Prefer the
+full `X-Forwarded-For` chain; configure the edge proxy to overwrite (not append or pass through)
+`X-Real-IP`. The standard append model for `X-Forwarded-For` is handled by the right-to-left walk.
 
 ## Configuration
 
@@ -62,9 +66,11 @@ List both hops.
 
 ## IPv6
 
-`IpResolver` normalises IPv6, including zone identifiers (`fe80::1%eth0`) and compressed forms, so
-`2001:db8::1` and `2001:0db8:0000::1` are the same address. CIDR matching in `Ip\CidrMatcher` uses a
-single binary comparison for both families.
+`IpResolver` normalises IPv6 via `inet_ntop(inet_pton())`, including zone identifiers
+(`fe80::1%eth0`) and compressed forms, so `2001:db8::1` and `2001:0db8:0000::1` are the same
+address. IPv4-mapped IPv6 (`::ffff:1.2.3.4`) is stored as plain IPv4 `1.2.3.4`, so both spellings
+share one block/incident key. CIDR matching in `Ip\CidrMatcher` uses a single binary comparison for
+both families.
 
 ## Verifying your setup
 
@@ -86,3 +92,7 @@ curl -H 'X-Forwarded-For: 127.0.0.1' https://example.test/
 
 If the answer shows `127.0.0.1` as the client, stop and fix `trusted_proxies` before enabling `block`
 mode: every other protection is downstream of this one.
+
+Every threat/rate-limit incident context now also carries `client_ip` (resolved) and `remote_addr`
+(raw `REMOTE_ADDR`) so a mismatch is visible in the journal even when there is no error. Check both
+when you change proxy topology.

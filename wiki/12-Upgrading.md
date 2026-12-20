@@ -1,5 +1,32 @@
 # Upgrading
 
+## Upgrading from 2.2.0 to 2.2.1
+
+2.2.1 is a backwards-compatible security release; all V-01…V-14 audit fixes are included.
+
+1. Apply `../migrations/schema.sql` when `auto_migrate = false`: it adds
+   `php_shield_admin_login_attempts` (server-side admin lockout) and `php_shield_totp_counters`
+   (single-use TOTP steps). `php_shield_rate_counters` needs no DDL change; the limiter now writes
+   one row per key/window bucket and old rows are ignored and pruned normally. The worker now needs
+   explicit non-empty `DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME`.
+2. Existing blocks recorded under an IPv4-mapped IPv6 spelling (`::ffff:1.2.3.4`) no longer match
+   the new canonical key `1.2.3.4`. Review active rows with the SELECT in `../migrations/schema.sql`
+   and merge/re-add them under the dotted IPv4 key; historical incidents may stay as recorded.
+3. Check `trusted_ips`: invalid entries, bare `0.0.0.0`/`::` and `/0` ranges now raise
+   `ConfigurationException`. `trusted_proxies` already enforced this in 2.2.
+4. Callers of `inspect()` now get `findings => ['security_policy_violation']` by default instead
+   of rule names. Set `'expose_findings' => true` only if a caller depends on the old names; the
+   incident journal always has the detailed names.
+5. If `PHP_SHIELD_CONFIG` points outside the project, set `PHP_SHIELD_CONFIG_DIR` to its allowed
+   directory or move it inside the project. Invalid overrides are rejected (admin 500, worker 2).
+6. `admin.totp_secret` is validated at construction (valid base32, ≥16 decoded bytes). Admin login
+   failures are now also persisted server-side (surviving session loss), TOTP codes are single-use,
+   and an unavailable login limiter/lockout denies login with 503. Configure monitoring for that
+   deliberate fail-closed admin path; visitor requests remain fail-open.
+7. Rate limiting is now a weighted two-bucket sliding window (MySQL bucket rows; Redis atomic Lua
+   hash). Redis string keys from older versions are dropped on first use. No configuration change
+   is required.
+
 ## Upgrading from 2.1 to 2.2
 
 2.2 is backwards compatible; no API breaks are required.

@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 2.x | yes |
+| 2.2.1+ | yes |
+| 2.0 – 2.2.0 | upgrade recommended (security fixes in 2.2.1) |
 | 1.x | no (upgrade guide: `docs/wiki.md` → *Upgrading from SecurityMiddleware 1.x*) |
 
 ## Reporting a vulnerability
@@ -44,9 +45,17 @@ Out of scope:
 
 - Trusted addresses are never blocked and never counted.
 - A single detection never produces a permanent ban.
-- Infrastructure failures (database, Redis, reputation API) never block a visitor; they are logged.
+- Infrastructure failures (database, Redis, reputation API) never block a visitor on the request
+  path; they are logged. Admin authentication is the deliberate fail-closed exception: an
+  unavailable login limiter or server-side lockout store denies the login and is logged.
 - Secrets are never written to logs or rendered by the dashboard; incident context is redacted.
-- Admin login is throttled by IP and session, CSRF tokens rotate after state changes, admin actions
-  are journaled, and optional TOTP 2FA is enforced when configured.
-- The admin dashboard and worker read database credentials only from environment variables (never a
-  `root`/empty-password fallback).
+- Admin login is throttled by IP and by a server-side failure counter that survives session loss
+  (the session lockout remains as defense in depth), CSRF tokens rotate after state changes,
+  admin actions are journaled, and optional TOTP 2FA is enforced when configured. Accepted TOTP
+  time-steps are single-use; malformed or shorter-than-128-bit secrets are rejected at startup.
+- Forwarded headers are honoured only from configured trusted proxies; malformed hops stop the
+  right-to-left walk. Incidents keep both the resolved client IP and the raw `REMOTE_ADDR`.
+- Detector rule names are not returned to callers by default (`expose_findings = false`) but are
+  retained in the incident journal.
+- The admin dashboard and worker require explicit non-empty `DB_HOST`, `DB_USER`, `DB_PASS` and
+  `DB_NAME`; there is no `root`/empty-password/host/database fallback.

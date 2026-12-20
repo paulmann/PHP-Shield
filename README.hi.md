@@ -167,7 +167,7 @@ $shield = ShieldFactory::createWithComponents(
     'reason'   => 'threat_detected',    // machine-readable code
     'detail'   => '...',                // human-readable text
     'score'    => 90,                   // accumulated score
-    'findings' => ['xss', 'sql_injection'],
+    'findings' => ['security_policy_violation'], // rule names only when expose_findings=true
 ]
 ```
 
@@ -291,8 +291,8 @@ RuleFactory::register('my_rule', MyRule::class);
 
 | बैकएंड | गिनती कैसे होती है | कब इस्तेमाल करें |
 |---|---|---|
-| `DatabaseRateLimiter` | `php_shield_rate_counters` पर एक परमाणु फ़िक्स्ड-विंडो काउंटर (प्रति कुंजी और विंडो एक पंक्ति) | कम और मध्यम ट्रैफ़िक; `prune()` को शेड्यूल पर कॉल कीजिए |
-| `RedisRateLimiter` | एटॉमिक `INCR` + `EXPIRE` | समवर्ती ट्रैफ़िक; Redis न मिले तो fail-open होता है और लॉग लिखता है |
+| `DatabaseRateLimiter` | `php_shield_rate_counters` पर भारित दो-बकेट स्लाइडिंग विंडो: प्रति कुंजी और विंडो बकेट एक परमाणु पंक्ति; पिछले बकेट को मौजूदा विंडो के बचे समय से भारित किया जाता है | कम और मध्यम ट्रैफ़िक; `prune()` को शेड्यूल पर कॉल कीजिए |
+| `RedisRateLimiter` | एक परमाणु Lua स्क्रिप्ट प्रति कुंजी हैश (विंडो शुरुआत, वर्तमान और पिछले हिट) और TTL अपडेट करती है; पिछला बकेट भारित होता है | समवर्ती ट्रैफ़िक; Redis बंद होने पर आगंतुक अनुरोध fail-open रहते हैं (लॉग के साथ), एडमिन लॉगिन fail-closed होता है |
 
 डिफ़ॉल्ट सीमाएँ प्रति पता और एंडपॉइंट 60/मिनट, 1 000/घंटा और 10 000/दिन हैं। दोनों बैकएंड `RateLimiterInterface` लागू करते हैं, इसलिए मौजूदा लिमिटर भी जोड़ा जा सकता है।
 
@@ -319,17 +319,17 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 जब फेल्ड-अटेम्प्ट काउंटर `max_failed_attempts` (25) तक पहुँचता है, तो उस पते से अगली रिक्वेस्ट एक बार ब्लॉक होती है और काउंटर साफ़ कर दिया जाता है।
 
-टेबल: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. सभी एक्सपायरी डेटाबेस ही गिनता है (`NOW()`, `DATE_ADD`), इसलिए PHP और MySQL के टाइम ज़ोन का फ़र्क़ ताज़ा ब्लॉक को एक्सपायर नहीं कर सकता।
+टेबल: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_admin_login_attempts`, `php_shield_totp_counters`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. सभी एक्सपायरी डेटाबेस ही गिनता है (`NOW()`, `DATE_ADD`), इसलिए PHP और MySQL के टाइम ज़ोन का फ़र्क़ ताज़ा ब्लॉक को एक्सपायर नहीं कर सकता।
 
 ## एडमिन डैशबोर्ड
 
 `public/admin/index.php` — आँकड़े, सक्रिय ब्लॉक, मैन्युअल ब्लॉक/अनब्लॉक, मास्क किया गया कॉन्फ़िगरेशन।
 
 - हर POST, लॉगिन सहित, प्रति-सेशन anti-CSRF टोकन लेता है जो हर सफल स्टेट बदलाव के बाद बदल जाता है;
-- लॉगिन IP के हिसाब से रेट लिमिटर (`admin.login_limit` / `admin.login_window`) और सेशन के हिसाब से सीमित है (5 फेल → 5 मिनट लॉकआउट); लॉगिन पर सेशन आईडी फिर से बनाई जाती है;
+- लॉगिन IP के हिसाब से रेट लिमिटर (`admin.login_limit` / `admin.login_window`) से सीमित है; सर्वर-साइड विफलता काउंटर (`php_shield_admin_login_attempts`, 5 फेल → 5 मिनट लॉकआउट) सेशन खोने पर भी बना रहता है, और सेशन लॉकआउट अतिरिक्त सुरक्षा के रूप में रहता है; बैकएंड उपलब्ध न होने पर एडमिन लॉगिन fail-closed (503 + लॉग) है; लॉगिन पर सेशन आईडी फिर से बनाई जाती है;
 - सेशन कुकी `HttpOnly`, `SameSite=Strict` और HTTPS पर `Secure` होती है, स्ट्रिक्ट सेशन मोड चालू रहता है;
 - कॉन्फ़िगरेशन डंप रेंडर होने से पहले पासवर्ड, टोकन और कीज़ को मास्क कर देता है;
-- वैकल्पिक TOTP 2FA (`admin.totp_secret`, RFC 6238, 30 सेकंड, 6 अंक) कॉन्फ़िगर होने पर लागू होता है;
+- वैकल्पिक TOTP 2FA (`admin.totp_secret`, RFC 6238, 30 सेकंड, 6 अंक; मान्य base32 जो कम से कम 16 बाइट डिकोड करे) कॉन्फ़िगर होने पर लागू होता है; स्वीकृत टाइम-स्टेप केवल एक बार चलते हैं (नए सेशन से रीप्ले विफल), अमान्य सीक्रेट `ConfigurationException` फेंकते हैं;
 - एडमिन क्रियाएँ (लॉगिन, लॉगआउट, ब्लॉक, अनब्लॉक) `admin_*` रिकॉर्ड के रूप में इंसिडेंट जर्नल में लिखी जाती हैं और डैशबोर्ड पर दिखती हैं;
 - पैनल को `DB_HOST`, `DB_USER`, `DB_PASS` और `DB_NAME` पर्यावरण से चाहिए (किसी `root` या खाली पासवर्ड पर फ़ॉलबैक नहीं);
 - **IP allowlist** (`admin.allowed_ips`, **डिफ़ॉल्ट रूप से बंद** और पैनल में चेतावनी के रूप में दिखता है) पैनल को ज्ञात नेटवर्क तक सीमित कर सकता है; सूची से बाहर का पता डैशबोर्ड द्वारा डेटाबेस कनेक्शन खोलने से पहले `403` पाता है।
@@ -375,7 +375,7 @@ src/
 ## परीक्षण
 
 ```bash
-composer test          # PHPUnit, 184 tests, no database needed
+composer test          # PHPUnit, 222 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 

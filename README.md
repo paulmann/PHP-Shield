@@ -167,7 +167,7 @@ $shield = ShieldFactory::createWithComponents(
     'reason'   => 'threat_detected',    // machine-readable code
     'detail'   => '...',                // human-readable text
     'score'    => 90,                   // accumulated score
-    'findings' => ['xss', 'sql_injection'],
+    'findings' => ['security_policy_violation'], // rule names only when expose_findings=true
 ]
 ```
 
@@ -289,10 +289,10 @@ Rate limiting has its own short window (`rate_limit_block_duration`, 300 s) so a
 
 | Backend | How it counts | Use it when |
 |---|---|---|
-| `DatabaseRateLimiter` | one atomic fixed-window counter on `php_shield_rate_counters` (one row per key and window) | low and medium traffic; call `prune()` on a schedule |
-| `RedisRateLimiter` | atomic `INCR` + `EXPIRE` | concurrent traffic; fails open and logs if Redis is unreachable |
+| `DatabaseRateLimiter` | weighted two-bucket sliding window on `php_shield_rate_counters` (one atomic row per key and window bucket; the previous bucket is weighted by the time left in the current window) | low and medium traffic; call `prune()` on a schedule |
+| `RedisRateLimiter` | one atomic Lua script updates a per-key hash (window start, current and previous hits) and its TTL; the previous bucket is weighted | concurrent traffic; visitor requests fail open and log if Redis is unreachable, admin login fails closed |
 
-Default limits are 60/minute, 1 000/hour and 10 000/day per address and endpoint. Both backends implement `RateLimiterInterface`, so an existing limiter can be plugged in.
+Default limits are 60/minute, 1 000/hour and 10 000/day per address and endpoint. Both backends implement `RateLimiterInterface` and `StrictRateLimiterInterface`, so an existing limiter can be plugged in. Detailed rule names are omitted from the decision's `findings` unless `expose_findings` is enabled; they always stay in the incident journal.
 
 ## State API
 
@@ -317,17 +317,17 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 When a failed-attempt counter reaches `max_failed_attempts` (25), the next request from that address is blocked once and the counter is cleared.
 
-Tables: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. All expiries are computed by the database (`NOW()`, `DATE_ADD`), so a PHP/MySQL time-zone difference cannot expire a fresh block.
+Tables: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_admin_login_attempts`, `php_shield_totp_counters`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. All expiries are computed by the database (`NOW()`, `DATE_ADD`), so a PHP/MySQL time-zone difference cannot expire a fresh block.
 
 ## Admin dashboard
 
 `public/admin/index.php` — statistics, active blocks, manual block/unblock, masked configuration.
 
 - every POST, including login, carries a per-session anti-CSRF token that rotates after each successful state change;
-- login is throttled by IP through the rate limiter (`admin.login_limit` / `admin.login_window`) and by session (5 failures → 5 min lockout); the session id is regenerated on login;
+- login is throttled by IP through the rate limiter (`admin.login_limit` / `admin.login_window`); a server-side failure counter (`php_shield_admin_login_attempts`, 5 failures → 5 min lockout) survives session loss, with the session lockout kept as defense in depth; the admin throttle is fail-closed (503 + log) when its backend is unavailable; the session id is regenerated on login;
 - session cookie is `HttpOnly`, `SameSite=Strict`, `Secure` on HTTPS, with strict session mode enabled;
 - the configuration dump masks passwords, tokens and keys before rendering;
-- optional TOTP 2FA (`admin.totp_secret`, RFC 6238, 30 s, 6 digits) is enforced when configured;
+- optional TOTP 2FA (`admin.totp_secret`, RFC 6238, 30 s, 6 digits; valid base32 decoding to ≥16 bytes) is enforced when configured; accepted time-steps are single-use (replay from a fresh session fails), invalid secrets raise `ConfigurationException`;
 - admin actions (login, logout, block, unblock) are written to the incident journal as `admin_*` records and shown on the dashboard;
 - the panel requires `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME` from the environment (no fallback to `root` or an empty password);
 - an **IP allowlist** (`admin.allowed_ips`, **disabled by default** and shown as a warning in the panel) can restrict the panel to known
@@ -355,7 +355,7 @@ php -r "echo password_hash('your-secret', PASSWORD_DEFAULT), PHP_EOL;"
 
 ## Reverse proxies and client IP
 
-`X-Forwarded-For` is honoured only when `REMOTE_ADDR` is in `trusted_proxies`, and the chain is read **from right to left**, skipping trusted hops:
+`X-Forwarded-For` is honoured only when `REMOTE_ADDR` is in `trusted_proxies`, and the chain is read **from right to left**, skipping trusted hops. A malformed hop stops the walk and falls back to `REMOTE_ADDR`; `X-Real-IP` is only a fallback when `X-Forwarded-For` is absent:
 
 ```text
 X-Forwarded-For: 1.2.3.4, 203.0.113.9      (client-supplied, added by nginx)
@@ -388,7 +388,7 @@ Design decisions, alternatives and their consequences are recorded in [docs/adr.
 ## Testing
 
 ```bash
-composer test          # PHPUnit, 184 tests, no database needed
+composer test          # PHPUnit, 222 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 

@@ -167,7 +167,7 @@ $shield = ShieldFactory::createWithComponents(
     'reason'   => 'threat_detected',    // machine-readable code
     'detail'   => '...',                // human-readable text
     'score'    => 90,                   // accumulated score
-    'findings' => ['xss', 'sql_injection'],
+    'findings' => ['security_policy_violation'], // rule names only when expose_findings=true
 ]
 ```
 
@@ -291,8 +291,8 @@ RuleFactory::register('my_rule', MyRule::class);
 
 | 后端 | 计数方式 | 适用场景 |
 |---|---|---|
-| `DatabaseRateLimiter` | 在 `php_shield_rate_counters` 上使用单个原子固定窗口计数器（每个键和窗口一行） | 低到中等流量；需要按计划调用 `prune()` |
-| `RedisRateLimiter` | 原子 `INCR` + `EXPIRE` | 高并发流量；Redis 不可达时失败开放并记录日志 |
+| `DatabaseRateLimiter` | 在 `php_shield_rate_counters` 上使用加权双桶滑动窗口：每个键和窗口桶一行，原子更新；前一桶按当前窗口剩余时间加权 | 低到中等流量；需要按计划调用 `prune()` |
+| `RedisRateLimiter` | 单个原子 Lua 脚本更新每个键的哈希（窗口起点、当前和上一桶计数）及 TTL；前一桶按剩余时间加权 | 高并发流量；Redis 故障时访客路径失败开放并记录日志，管理员登录失败关闭 |
 
 默认限制为每个地址、每个端点 60 次/分钟、1 000 次/小时和 10 000 次/天。两个后端都实现了 `RateLimiterInterface`，因此可以接入已有的限流器。
 
@@ -319,17 +319,17 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 当失败尝试计数器达到 `max_failed_attempts`（25）时，来自该地址的下一个请求会被封禁一次，随后计数器清零。
 
-数据表：`php_shield_ip_blocks`、`php_shield_incidents`、`php_shield_failed_attempts`、`php_shield_rate_counters`、`php_shield_ip_reputation`、`php_shield_reputation_queue`。所有过期时间都由数据库计算（`NOW()`、`DATE_ADD`），因此 PHP 与 MySQL 之间的时区差异不会让刚建立的封禁提前失效。
+数据表：`php_shield_ip_blocks`、`php_shield_incidents`、`php_shield_failed_attempts`、`php_shield_admin_login_attempts`、`php_shield_totp_counters`、`php_shield_rate_counters`、`php_shield_ip_reputation`、`php_shield_reputation_queue`。所有过期时间都由数据库计算（`NOW()`、`DATE_ADD`），因此 PHP 与 MySQL 之间的时区差异不会让刚建立的封禁提前失效。
 
 ## 管理后台
 
 `public/admin/index.php`——统计信息、当前生效的封禁、手动封禁/解封、脱敏后的配置。
 
 - 每个 POST（包括登录）都带有按会话生成的防 CSRF 令牌，并在每次成功改变状态后轮换；
-- 登录按 IP 通过限流器（`admin.login_limit` / `admin.login_window`）以及按会话限流（5 次失败 → 锁定 5 分钟）；登录时会重新生成会话 ID；
+- 登录按 IP 通过限流器（`admin.login_limit` / `admin.login_window`）限制；服务端失败计数器（`php_shield_admin_login_attempts`，5 次失败 → 锁定 5 分钟）在会话丢失后仍然有效，会话锁作为纵深防御；后端不可用时管理员登录失败关闭（503 + 日志）；登录时会重新生成会话 ID；
 - 会话 Cookie 设置了 `HttpOnly`、`SameSite=Strict`，在 HTTPS 下为 `Secure`，并启用了严格会话模式；
 - 配置导出在渲染前会对密码、令牌和密钥做脱敏处理；
-- 配置了可选的 TOTP 两步验证（`admin.totp_secret`，RFC 6238，30 秒，6 位）时会强制校验；
+- 配置了可选的 TOTP 两步验证（`admin.totp_secret`，RFC 6238，30 秒，6 位；必须是解码至少 16 字节的合法 base32）时会强制校验；已接受的时间步只能使用一次（新会话重放也会失败），非法密钥抛出 `ConfigurationException`；
 - 管理员操作（登录、退出、封禁、解封）会以 `admin_*` 记录写入事件日志并显示在面板中；
 - 面板要求从环境读取 `DB_HOST`、`DB_USER`、`DB_PASS` 和 `DB_NAME`（不回退到 `root` 或空密码）；
 - **IP 允许列表**（`admin.allowed_ips`，**默认关闭**并在面板中显示警告）可将面板限制在已知网络内；列表之外的地址会在面板连接数据库之前收到 `403`。
@@ -375,7 +375,7 @@ src/
 ## 测试
 
 ```bash
-composer test          # PHPUnit, 184 tests, no database needed
+composer test          # PHPUnit, 222 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 

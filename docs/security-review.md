@@ -116,3 +116,59 @@ review combined an internal audit with the findings reported by an external Grok
 5. **`DatabaseRateLimiter` uses a fixed window** with a follow-up read; use Redis where precision matters.
 6. **`scan_raw_body` reads `php://input` only in web SAPIs** (or when the caller passes the body as the fifth `inspect()` argument); long bodies are truncated.
 7. **TOTP 2FA and the IP allowlist are optional**; the panel warns while the allowlist is empty and enforces TOTP only when configured.
+
+---
+
+# Security review — PHP Shield 2.2.1 (external audit remediation)
+
+Scope: follow-up audit of commit `bb73a9a` (2.2.0): all 43 files under `src/`,
+`public/admin/index.php`, configuration, migrations, tools and the integration adapter.
+The remediation was tracked as V-01…V-14; all fourteen are fixed below, none is accepted as
+an open risk.
+
+| ID | Severity | Area | Finding | Resolution |
+|---|---|---|---|---|
+| V-01 | High | `Ip/IpResolver`, `Middleware/Shield` | Forwarded-chain handling dropped malformed hops instead of stopping; incidents did not retain the raw transport peer for comparison | Fixed: a malformed/non-IP hop to the right of a candidate breaks the chain and falls back to `REMOTE_ADDR`; every Shield incident context now records resolved `client_ip` and raw `remote_addr`; multi-hop spoof and malformed-hop tests added |
+| V-02 | High | `Admin/AdminDashboard`, `Storage/MysqlBlockStore` | Admin failure counter/lockout lived in the attacker's session, and the login limiter failed open on backend errors | Fixed: persistent `php_shield_admin_login_attempts` guard (`AdminLoginStoreInterface`) survives session loss; `StrictRateLimiterInterface::allowStrict()` makes admin login fail closed, logs the outage and returns 503; session lockout remains as defense in depth |
+| V-03 | High | `Support/Totp`, `Admin/AdminDashboard` | A TOTP code could be replayed during its 90 s tolerance window | Fixed: `Totp::verifyWithCounter()` returns the matched step; `claimTotpCounter()` atomically stores the highest accepted step in `php_shield_totp_counters` per secret hash (session fallback for custom stores); replay from a fresh session fails, next step succeeds |
+| V-04 | Medium | `Ip/IpResolver` | `X-Real-IP` precedence was not pinned and proxy overwrite requirements were undocumented | Fixed/verified: `X-Real-IP` is used only when `X-Forwarded-For` is absent; tests cover non-proxy and present-XFF cases; docs require overwriting `X-Real-IP` |
+| V-05 | Medium | `public/admin/index.php`, `tools/reputation-worker.php` | `PHP_SHIELD_CONFIG` could point at any PHP file | Fixed: `Support\ConfigPath` resolves via `realpath()` and requires the file inside the project or an operator-approved `PHP_SHIELD_CONFIG_DIR`; admin returns 500, worker exits 2, both log the rejection |
+| V-06 | Medium | `Admin/AdminAccess`, `Admin/AdminDashboard`, `Support/Totp` | A malformed or short `admin.totp_secret` was accepted silently and broke login | Fixed: non-empty secrets must be valid base32 and decode to at least 16 bytes (RFC 4226); invalid secrets raise `ConfigurationException` at construction |
+| V-07 | Medium | `Middleware/Shield` | Recursive decoding branched without a byte budget | Fixed: 24-step cap plus a four-times-input total-byte budget, O(1) queue head and `seen` set; NUL trimming equal to its parent does not enqueue a branch; pathological mixed/triple-encoded payloads are regression-tested |
+| V-08 | Low | `Middleware/Shield`, `config/default.php` | Caller-facing `findings` exposed matched detection rule names | Fixed: default returns the generic `security_policy_violation`; detailed names remain in the incident journal; `expose_findings = true` restores the detailed list |
+| V-09 | Low | `Detection/SqlInjectionRule` | The `CASE WHEN … THEN` regex used a backtracking bounded class on long input | Fixed: tempered negative lookahead stops before `THEN`, possessive `{0,80}+` prevents backtracking; still matches normal forms and enforces the 80-character gap |
+| V-10 | Low | `Middleware/Shield` | Oversized bodies were read before `max_body_scan_bytes` truncated them | Fixed: a declared `Content-Length` above the limit skips `php://input`; unknown/within-limit lengths keep the bounded reader; explicit fifth-argument bodies still scan up to the limit |
+| V-11 | Low | `Ip/IpResolver` | IPv4-mapped IPv6 had a different storage key from IPv4 | Fixed: `normalize()` uses `inet_ntop(inet_pton())` canonicalisation; IPv4-mapped prefixes become dotted IPv4; migration note for existing block rows is in `migrations/schema.sql` |
+| V-12 | Low | `RateLimiting/DatabaseRateLimiter`, `RedisRateLimiter` | Fixed windows allowed boundary bursts; Redis `INCR`/`EXPIRE` was not atomic | Fixed: weighted two-bucket sliding windows in both backends (`SlidingWindowCounter`), per-window MySQL bucket rows, and a single Redis Lua script updating window/hit/previous fields and TTL atomically; strict capability preserved for admin |
+| V-13 | Low | `tools/reputation-worker.php` | The worker fell back to `root`/empty password/localhost/default DB | Fixed: explicit non-empty `DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME` required; missing variables exit 2 before any connection attempt; subprocess regression tests |
+| V-14 | Info | `Middleware/SecurityMiddleware` | `trusted_ips` accepted bare unspecified and `/0` entries, silently bypassing checks | Fixed: `trusted_ips` validates every entry eagerly and rejects invalid, unspecified (`0.0.0.0`/`::`) and catch-all `/0` ranges with `ConfigurationException`; tests cover IPv4/IPv6 |
+
+## Verification performed
+
+| Check | Command | Result |
+|---|---|---|
+| Unit tests | `composer test` (PHPUnit 10.5, PHP 8.5.0) | 222 tests, 568 assertions, green |
+| Static analysis | `php -d memory_limit=1G vendor/bin/phpstan analyse --level=max` | 0 errors |
+| Coding standard | `composer cs-check` | clean |
+| Syntax | `php -l` over `src`, `tests`, `config`, `examples`, `public`, `tools` | 0 errors |
+| Database | `php -d extension=mysqli tools/db-selftest.php php_shield_test` on MySQL 9.7.2 | ALL DB CHECKS PASSED (new admin-attempt/TOTP tables, strict limiter path, cleanup counters, sliding-window buckets) |
+
+Regression tests named in the remediation live in `IpResolverTest`, `ShieldTest`,
+`AdminDashboardTest`, `TotpTest`, `ConfigPathTest`, `CandidateBudgetTest`,
+`SlidingWindowCounterTest`, `RequestBodyLimitTest`, `ReputationWorkerStartupTest`,
+`DetectionRulesTest` and `SecurityMiddlewareTest`.
+
+## Upgrade notes — 2.2.1
+
+- Apply `migrations/schema.sql` when `auto_migrate = false`: it adds
+  `php_shield_admin_login_attempts` and `php_shield_totp_counters`. The
+  `php_shield_rate_counters` schema is unchanged; old counter rows are ignored and pruned normally.
+- `IpResolver` now canonicalises IPv6 and maps `::ffff:a.b.c.d` to `a.b.c.d`. Existing blocks
+  recorded under the old spelling will not match; review/merge them using the SQL note in
+  `migrations/schema.sql`. Historical incident rows may remain as recorded.
+- Set `PHP_SHIELD_CONFIG_DIR` if the dashboard or reputation worker must load a config from
+  outside the project root. Default configs continue to load unchanged.
+- Leave `expose_findings` at its new default `false` unless a caller depends on old rule names;
+  the incident journal always keeps the detailed names.
+- The frontend request path stays fail-open (ADR-006). Admin authentication is the deliberate
+  fail-closed exception: unavailable lockout state or limiter denies the login and is logged.

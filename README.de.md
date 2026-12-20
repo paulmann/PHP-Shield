@@ -167,7 +167,7 @@ $shield = ShieldFactory::createWithComponents(
     'reason'   => 'threat_detected',    // machine-readable code
     'detail'   => '...',                // human-readable text
     'score'    => 90,                   // accumulated score
-    'findings' => ['xss', 'sql_injection'],
+    'findings' => ['security_policy_violation'], // rule names only when expose_findings=true
 ]
 ```
 
@@ -291,8 +291,8 @@ Die Ratenbegrenzung hat ihr eigenes kurzes Zeitfenster (`rate_limit_block_durati
 
 | Backend | Zählweise | Einsatzfall |
 |---|---|---|
-| `DatabaseRateLimiter` | ein atomarer Zähler mit festem Fenster auf `php_shield_rate_counters` (eine Zeile pro Schlüssel und Fenster) | geringer und mittlerer Datenverkehr; rufen Sie `prune()` regelmäßig auf |
-| `RedisRateLimiter` | atomares `INCR` + `EXPIRE` | gleichzeitiger Datenverkehr; schlägt bei Ausfall offen fehl (fail open) und protokolliert, wenn Redis nicht erreichbar ist |
+| `DatabaseRateLimiter` | gewichtetes Zwei-Bucket-Sliding-Window auf `php_shield_rate_counters`: eine atomare Zeile pro Schlüssel und Fenster-Bucket; der vorherige Bucket wird mit der verbleibenden Fensterzeit gewichtet | geringer und mittlerer Datenverkehr; rufen Sie `prune()` regelmäßig auf |
+| `RedisRateLimiter` | ein atomares Lua-Skript aktualisiert einen Hash pro Schlüssel (Fensterstart, aktuelle und vorherige Treffer) samt TTL; der vorherige Bucket wird gewichtet | gleichzeitiger Datenverkehr; Besucheraufrufe fallen bei Redis-Ausfall offen zurück (mit Log), Admin-Login schlägt geschlossen fehl |
 
 Die Standardlimits liegen bei 60/Minute, 1 000/Stunde und 10 000/Tag pro Adresse und Endpunkt. Beide Backends implementieren `RateLimiterInterface`, sodass sich ein vorhandener Limiter einbinden lässt.
 
@@ -319,17 +319,17 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 Wenn ein Zähler für Fehlversuche `max_failed_attempts` (25) erreicht, wird die nächste Anfrage von dieser Adresse einmalig gesperrt und der Zähler zurückgesetzt.
 
-Tabellen: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. Alle Ablaufzeiten werden von der Datenbank berechnet (`NOW()`, `DATE_ADD`), sodass eine Zeitzonendifferenz zwischen PHP und MySQL eine frische Sperre nicht ablaufen lässt.
+Tabellen: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_admin_login_attempts`, `php_shield_totp_counters`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. Alle Ablaufzeiten werden von der Datenbank berechnet (`NOW()`, `DATE_ADD`), sodass eine Zeitzonendifferenz zwischen PHP und MySQL eine frische Sperre nicht ablaufen lässt.
 
 ## Admin-Dashboard
 
 `public/admin/index.php` — Statistiken, aktive Sperren, manuelles Sperren und Entsperren, maskierte Konfiguration.
 
 - jedes POST, einschließlich der Anmeldung, trägt ein sitzungsgebundenes Anti-CSRF-Token, das nach jeder erfolgreichen Zustandsänderung rotiert wird;
-- die Anmeldung ist per IP über den Rate-Limiter (`admin.login_limit` / `admin.login_window`) und per Sitzung begrenzt (5 Fehlversuche → 5 Min. Sperre); die Session-ID wird bei der Anmeldung neu erzeugt;
+- die Anmeldung ist per IP über den Rate-Limiter (`admin.login_limit` / `admin.login_window`) begrenzt; ein serverseitiger Fehlerzähler (`php_shield_admin_login_attempts`, 5 Fehlversuche → 5 Min.) überlebt den Sitzungsverlust, die Sitzungssperre bleibt als zusätzliche Schutzschicht; bei nicht verfügbarem Backend ist der Admin-Login fail-closed (503 + Protokoll); die Session-ID wird bei der Anmeldung neu erzeugt;
 - das Session-Cookie ist `HttpOnly`, `SameSite=Strict`, bei HTTPS zusätzlich `Secure`, und der strenge Sitzungsmodus ist aktiv;
 - der Konfigurationsdump maskiert Passwörter, Tokens und Schlüssel, bevor er ausgegeben wird;
-- optionale TOTP-2FA (`admin.totp_secret`, RFC 6238, 30 s, 6 Stellen) wird erzwungen, wenn sie konfiguriert ist;
+- optionale TOTP-2FA (`admin.totp_secret`, RFC 6238, 30 s, 6 Stellen; gültiges Base32 mit mindestens 16 dekodierten Bytes) wird erzwungen, wenn sie konfiguriert ist; akzeptierte Zeitschritte sind einmalig (Replay aus einer frischen Sitzung schlägt fehl), ungültige Geheimnisse lösen `ConfigurationException` aus;
 - Admin-Aktionen (Login, Logout, Sperren, Entsperren) werden als `admin_*`-Einträge im Incident-Journal protokolliert und im Dashboard angezeigt;
 - das Panel verlangt `DB_HOST`, `DB_USER`, `DB_PASS` und `DB_NAME` aus der Umgebung (kein Rückfall auf `root` oder ein leeres Passwort);
 - eine **IP-Allowlist** (`admin.allowed_ips`, **standardmäßig deaktiviert** und im Panel als Warnung sichtbar) kann das Panel auf bekannte Netze beschränken; eine Adresse außerhalb der Liste erhält `403`, bevor das Dashboard eine Datenbankverbindung öffnet.
@@ -375,7 +375,7 @@ Designentscheidungen, verworfene Alternativen und ihre Konsequenzen sind in [doc
 ## Tests
 
 ```bash
-composer test          # PHPUnit, 184 tests, no database needed
+composer test          # PHPUnit, 222 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
