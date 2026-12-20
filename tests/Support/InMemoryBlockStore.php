@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Deynekin\PhpShield\Tests\Support;
 
+use Deynekin\PhpShield\Storage\AdminLoginStoreInterface;
 use Deynekin\PhpShield\Storage\BlockStoreInterface;
 use Deynekin\PhpShield\Storage\FailedAttemptStoreInterface;
 use Deynekin\PhpShield\Storage\MaintenanceStoreInterface;
@@ -11,7 +12,7 @@ use Deynekin\PhpShield\Storage\MaintenanceStoreInterface;
 /**
  * In-memory block store so the shield can be tested without MySQL.
  */
-final class InMemoryBlockStore implements BlockStoreInterface, FailedAttemptStoreInterface, MaintenanceStoreInterface
+final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreInterface, FailedAttemptStoreInterface, MaintenanceStoreInterface
 {
     /**
      * @var array<string, array{type: string, severity: string, reason: string, expiresAt: int|null}>
@@ -27,6 +28,11 @@ final class InMemoryBlockStore implements BlockStoreInterface, FailedAttemptStor
      * @var array<string, int>
      */
     public array $attempts = [];
+
+    /**
+     * @var array<string, array{failures: int, lastFailureAt: int, lockedUntil: int|null}>
+     */
+    public array $adminLogins = [];
 
     public function isBlocked(string $ip): bool
     {
@@ -138,12 +144,56 @@ final class InMemoryBlockStore implements BlockStoreInterface, FailedAttemptStor
         unset($this->attempts[$ip]);
     }
 
+    public function recordAdminLoginFailure(string $key, int $windowSeconds): int
+    {
+        $now = time();
+        $windowSeconds = max(1, $windowSeconds);
+        $state = $this->adminLogins[$key] ?? null;
+        $expiredLock = $state !== null && $state['lockedUntil'] !== null && $state['lockedUntil'] <= $now;
+        $staleWindow = $state === null || $state['lastFailureAt'] < $now - $windowSeconds;
+
+        if ($state === null || $expiredLock || $staleWindow) {
+            $state = ['failures' => 0, 'lastFailureAt' => $now, 'lockedUntil' => null];
+        }
+
+        $state['failures']++;
+        $state['lastFailureAt'] = $now;
+        $this->adminLogins[$key] = $state;
+
+        return $state['failures'];
+    }
+
+    public function adminLoginLockoutRemaining(string $key): int
+    {
+        $lockedUntil = $this->adminLogins[$key]['lockedUntil'] ?? null;
+
+        return is_int($lockedUntil) ? max(0, $lockedUntil - time()) : 0;
+    }
+
+    public function lockAdminLogin(string $key, int $lockoutSeconds): void
+    {
+        $state = $this->adminLogins[$key] ?? ['failures' => 0, 'lastFailureAt' => time(), 'lockedUntil' => null];
+        $state['lockedUntil'] = time() + max(1, $lockoutSeconds);
+        $this->adminLogins[$key] = $state;
+    }
+
+    public function clearAdminLoginFailures(string $key): void
+    {
+        unset($this->adminLogins[$key]);
+    }
+
     public function cleanup(int $retentionDays = 30): array
     {
-        $deleted = ['blocks' => 0, 'incidents' => count($this->incidents), 'attempts' => count($this->attempts)];
+        $deleted = [
+            'blocks' => 0,
+            'incidents' => count($this->incidents),
+            'attempts' => count($this->attempts),
+            'admin_logins' => count($this->adminLogins),
+        ];
 
         $this->incidents = [];
         $this->attempts = [];
+        $this->adminLogins = [];
 
         return $deleted;
     }

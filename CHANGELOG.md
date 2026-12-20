@@ -10,6 +10,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 #### Security audit remediation
 
 - **V-01** — forwarded-header incidents now record the resolved client IP together with the raw transport `REMOTE_ADDR` (`context.remote_addr`); malformed X-Forwarded-For hops stop the right-to-left walk instead of being skipped.
+- **V-02** — admin login failures and lockout now live server-side in `php_shield_admin_login_attempts` (survives session loss); admin login rate limiting is fail-closed when the limiter backend errors and answers 503 while logging the outage. The session lockout remains as defense in depth.
 
 ## [2.2.0] - 2026-12-20
 

@@ -15,7 +15,7 @@ namespace Deynekin\PhpShield\RateLimiting;
  * Rows are never removed automatically: schedule prune() (or the SQL in
  * migrations/schema.sql) so expired windows do not accumulate.
  */
-class DatabaseRateLimiter implements RateLimiterInterface
+class DatabaseRateLimiter implements RateLimiterInterface, StrictRateLimiterInterface
 {
     private const TABLE = 'php_shield_rate_counters';
 
@@ -32,40 +32,50 @@ class DatabaseRateLimiter implements RateLimiterInterface
 
     public function allow(string $key, int $limit, int $windowSeconds): bool
     {
+        try {
+            return $this->consume($key, $limit, $windowSeconds);
+        } catch (\Throwable $exception) {
+            error_log('PHP-Shield DatabaseRateLimiter: ' . $exception->getMessage());
+
+            // Fail open: a database problem must not block every visitor.
+            return true;
+        }
+    }
+
+    public function allowStrict(string $key, int $limit, int $windowSeconds): bool
+    {
+        return $this->consume($key, $limit, $windowSeconds);
+    }
+
+    private function consume(string $key, int $limit, int $windowSeconds): bool
+    {
         $limit = max(1, $limit);
         $windowSeconds = max(1, $windowSeconds);
         $now = time();
         $windowStart = $now - ($now % $windowSeconds);
         $storageKey = $this->storageKey($key);
 
-        try {
-            $stmt = $this->db->prepare(
-                'INSERT INTO ' . self::TABLE . ' (rate_key, window_start, hits, updated_at)
-                 VALUES (?, ?, 1, NOW())
-                 ON DUPLICATE KEY UPDATE
-                     hits = IF(window_start = VALUES(window_start), hits + 1, 1),
-                     window_start = VALUES(window_start),
-                     updated_at = NOW()'
-            );
+        $stmt = $this->db->prepare(
+            'INSERT INTO ' . self::TABLE . ' (rate_key, window_start, hits, updated_at)
+             VALUES (?, ?, 1, NOW())
+             ON DUPLICATE KEY UPDATE
+                 hits = IF(window_start = VALUES(window_start), hits + 1, 1),
+                 window_start = VALUES(window_start),
+                 updated_at = NOW()'
+        );
 
-            if ($stmt === false) {
-                return true;
-            }
-
-            $stmt->bind_param('si', $storageKey, $windowStart);
-            $stmt->execute();
-            $stmt->close();
-        } catch (\mysqli_sql_exception $exception) {
-            error_log('PHP-Shield DatabaseRateLimiter: ' . $exception->getMessage());
-
-            return true;
+        if ($stmt === false) {
+            throw new \RuntimeException('Could not prepare the rate-counter statement.');
         }
+
+        $stmt->bind_param('si', $storageKey, $windowStart);
+        $stmt->execute();
+        $stmt->close();
 
         $hits = $this->currentHits($storageKey, $windowStart);
 
         if ($hits === null) {
-            // Fail open: a database problem must not block every visitor.
-            return true;
+            throw new \RuntimeException('Could not read the rate counter.');
         }
 
         return $hits <= $limit;

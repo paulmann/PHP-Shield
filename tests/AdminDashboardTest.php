@@ -59,6 +59,23 @@ class AdminDashboardTest extends TestCase
         $this->assertFalse($dashboard->authenticate('admin', 'correct horse'));
     }
 
+    public function testLockoutSurvivesSessionDrop(): void
+    {
+        $dashboard = $this->dashboard([], '203.0.113.5');
+
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $this->assertFalse($dashboard->authenticate('admin', 'wrong'));
+        }
+
+        $this->assertGreaterThan(0, $this->store->adminLoginLockoutRemaining('admin_login:203.0.113.5'));
+
+        // A fresh session with no cookies must still hit the server-side lock.
+        $fresh = new AdminDashboard($this->store, $this->dashboardConfig(), new FakeSession(), null, '203.0.113.5');
+        $this->assertGreaterThan(0, $fresh->getLockoutRemaining());
+        $this->assertFalse($fresh->authenticate('admin', 'correct horse'));
+        $this->assertSame('locked', $fresh->getLastAuthError());
+    }
+
     public function testCsrfTokenIsStableAndRotates(): void
     {
         $dashboard = $this->dashboard();
@@ -180,6 +197,28 @@ class AdminDashboardTest extends TestCase
         $this->assertSame(1, $limiter->calls);
     }
 
+    public function testRateLimiterOutageDeniesAdminLoginAndLogsIt(): void
+    {
+        $limiter = new FakeRateLimiter();
+        $limiter->failure = new \RuntimeException('rate limiter backend down');
+        $dashboard = $this->dashboardWithRateLimiter($limiter, '203.0.113.5');
+        $logFile = (string) tempnam(sys_get_temp_dir(), 'php-shield-admin-log-');
+        $previousLog = ini_get('error_log');
+        ini_set('error_log', $logFile);
+
+        try {
+            $this->assertFalse($dashboard->authenticate('admin', 'correct horse'));
+            $this->assertSame('rate_limiter_unavailable', $dashboard->getLastAuthError());
+            $this->assertStringContainsString(
+                'denying login',
+                (string) file_get_contents($logFile)
+            );
+        } finally {
+            ini_set('error_log', is_string($previousLog) ? $previousLog : '');
+            @unlink($logFile);
+        }
+    }
+
     public function testAdminActionsAreAudited(): void
     {
         $dashboard = $this->dashboard([], '203.0.113.5');
@@ -217,15 +256,22 @@ class AdminDashboardTest extends TestCase
      */
     private function dashboard(array $overrides = [], string $clientIp = ''): AdminDashboard
     {
-        $config = array_merge([
+        return new AdminDashboard($this->store, $this->dashboardConfig($overrides), $this->session, null, $clientIp);
+    }
+
+    /**
+     * @param array<string, mixed> $overrides
+     * @return array<string, mixed>
+     */
+    private function dashboardConfig(array $overrides = []): array
+    {
+        return array_merge([
             'admin' => $this->adminConfig(),
             'mode' => 'monitor',
             'enabled_rules' => ['xss'],
             'rate_limiter' => 'database',
             'redis' => ['password' => 'redis-secret', 'host' => '127.0.0.1'],
         ], $overrides);
-
-        return new AdminDashboard($this->store, $config, $this->session, null, $clientIp);
     }
 
     private function dashboardWithRateLimiter(FakeRateLimiter $limiter, string $clientIp): AdminDashboard

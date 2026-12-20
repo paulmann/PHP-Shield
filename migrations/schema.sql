@@ -41,6 +41,18 @@ CREATE TABLE IF NOT EXISTS php_shield_failed_attempts (
     KEY idx_last_attempt (last_attempt_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Server-side brute-force lockout for the admin dashboard. Key format:
+-- admin_login:<client IP>. Kept apart from the frontend failed-attempt counter.
+CREATE TABLE IF NOT EXISTS php_shield_admin_login_attempts (
+    attempt_key VARCHAR(191) NOT NULL PRIMARY KEY,
+    failures INT UNSIGNED NOT NULL DEFAULT 0,
+    last_failure_at DATETIME NOT NULL,
+    locked_until DATETIME NULL,
+    updated_at DATETIME NOT NULL,
+    KEY idx_last_failure (last_failure_at),
+    KEY idx_locked_until (locked_until)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Fixed-window rate limit counters: one row per key and window.
 -- The 2.1 table php_shield_rate_limit held one row per request and is no
 -- longer written; it can be dropped after upgrading.
@@ -72,4 +84,5 @@ CREATE TABLE IF NOT EXISTS php_shield_ip_reputation (
 --   DELETE FROM php_shield_ip_blocks WHERE block_type = 'temporary' AND expires_at <= NOW();
 --   DELETE FROM php_shield_incidents WHERE occurred_at < DATE_SUB(NOW(), INTERVAL 30 DAY);
 --   DELETE FROM php_shield_failed_attempts WHERE last_attempt_at < DATE_SUB(NOW(), INTERVAL 1 DAY);
+--   DELETE FROM php_shield_admin_login_attempts WHERE last_failure_at < DATE_SUB(NOW(), INTERVAL 1 DAY) AND (locked_until IS NULL OR locked_until < NOW());
 --   DELETE FROM php_shield_ip_reputation WHERE expires_at <= NOW();

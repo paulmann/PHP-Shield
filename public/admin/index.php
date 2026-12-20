@@ -122,6 +122,9 @@ if ($method === 'POST' && $action !== '') {
             if ($lastError === 'rate_limited' || $lastError === 'locked') {
                 http_response_code(429);
                 $error = 'Too many login attempts. Try again later.';
+            } elseif ($lastError === 'rate_limiter_unavailable' || $lastError === 'auth_state_unavailable') {
+                http_response_code(503);
+                $error = 'Login is temporarily unavailable.';
             } elseif ($lastError === 'disabled') {
                 http_response_code(403);
                 $error = 'Login is disabled by configuration.';
