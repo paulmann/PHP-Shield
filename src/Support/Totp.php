@@ -15,30 +15,47 @@ final class Totp
 
     public static function verify(string $secret, string $code, int $window = 1, ?int $now = null): bool
     {
+        return self::verifyWithCounter($secret, $code, $window, $now) !== null;
+    }
+
+    /**
+     * Verify a code and return the matched TOTP time-step, or null.
+     *
+     * The highest matching step in the tolerance window is returned; callers
+     * persist it and reject codes with a counter <= the stored value.
+     */
+    public static function verifyWithCounter(string $secret, string $code, int $window = 1, ?int $now = null): ?int
+    {
         $key = self::base32Decode($secret);
 
         if ($key === null || $key === '') {
-            return false;
+            return null;
         }
 
         $normalized = preg_replace('/\s+/', '', $code) ?? '';
 
         if (preg_match('/^\d{' . self::DIGITS . '}$/', $normalized) !== 1) {
-            return false;
+            return null;
         }
 
         $timestamp = $now ?? time();
         $counter = intdiv($timestamp, self::PERIOD);
 
-        for ($offset = -$window; $offset <= $window; $offset++) {
-            $expected = self::hotp($key, $counter + $offset);
+        for ($offset = max(0, $window); $offset >= -$window; $offset--) {
+            $candidate = $counter + $offset;
+
+            if ($candidate < 0) {
+                continue;
+            }
+
+            $expected = self::hotp($key, $candidate);
 
             if (hash_equals($expected, $normalized)) {
-                return true;
+                return $candidate;
             }
         }
 
-        return false;
+        return null;
     }
 
     public static function code(string $secret, ?int $now = null): ?string

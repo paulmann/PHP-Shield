@@ -8,6 +8,7 @@ use Deynekin\PhpShield\RateLimiting\RateLimiterInterface;
 use Deynekin\PhpShield\RateLimiting\StrictRateLimiterInterface;
 use Deynekin\PhpShield\Storage\AdminLoginStoreInterface;
 use Deynekin\PhpShield\Storage\BlockStoreInterface;
+use Deynekin\PhpShield\Storage\TotpReplayStoreInterface;
 use Deynekin\PhpShield\Support\Config;
 use Deynekin\PhpShield\Support\PayloadRedactor;
 use Deynekin\PhpShield\Support\Totp;
@@ -141,14 +142,17 @@ final class AdminDashboard
         $userMatches = hash_equals($expectedUser, $username);
         $passwordMatches = password_verify($password, $expectedHash);
         $totpSecret = $this->totpSecret();
-        $totpMatches = $totpSecret === '' || (is_string($totpCode) && Totp::verify($totpSecret, $totpCode));
 
-        if (!$userMatches || !$passwordMatches || !$totpMatches) {
-            $this->registerFailure();
-            $this->lastAuthError = 'invalid_credentials';
-            $this->auditLoginFailure($username, 'invalid_credentials');
+        if (!$userMatches || !$passwordMatches) {
+            return $this->rejectInvalidCredentials($username);
+        }
 
-            return false;
+        if ($totpSecret !== '') {
+            $counter = is_string($totpCode) ? Totp::verifyWithCounter($totpSecret, $totpCode) : null;
+
+            if ($counter === null || !$this->claimTotpCounter($totpSecret, $counter)) {
+                return $this->rejectInvalidCredentials($username);
+            }
         }
 
         if ($this->blockStore instanceof AdminLoginStoreInterface) {
@@ -438,6 +442,39 @@ final class AdminDashboard
                 error_log('PHP-Shield AdminDashboard: could not persist the login failure counter: ' . $exception->getMessage());
             }
         }
+    }
+
+    private function rejectInvalidCredentials(string $username): bool
+    {
+        $this->registerFailure();
+        $this->lastAuthError = 'invalid_credentials';
+        $this->auditLoginFailure($username, 'invalid_credentials');
+
+        return false;
+    }
+
+    private function claimTotpCounter(string $secret, int $counter): bool
+    {
+        if ($this->blockStore instanceof TotpReplayStoreInterface) {
+            try {
+                return $this->blockStore->claimTotpCounter($secret, $counter);
+            } catch (Throwable $exception) {
+                error_log('PHP-Shield AdminDashboard: TOTP replay store unavailable; denying login: ' . $exception->getMessage());
+
+                return false;
+            }
+        }
+
+        $sessionKey = 'php_shield_admin_totp_used_' . hash('sha256', $secret);
+        $lastUsed = $this->session->get($sessionKey);
+
+        if (is_int($lastUsed) && $counter <= $lastUsed) {
+            return false;
+        }
+
+        $this->session->set($sessionKey, $counter);
+
+        return true;
     }
 
     private function clientKey(): string

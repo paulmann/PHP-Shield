@@ -39,4 +39,11 @@ class TotpTest extends TestCase
         $this->assertSame(6, strlen($code));
         $this->assertMatchesRegularExpression('/^\d{6}$/', $code);
     }
+
+    public function testVerifyWithCounterReturnsTheMatchedStep(): void
+    {
+        $this->assertSame(1, Totp::verifyWithCounter(self::RFC_SECRET, '287082', 1, 59));
+        $this->assertNull(Totp::verifyWithCounter(self::RFC_SECRET, '287082', 1, 119));
+        $this->assertNull(Totp::verifyWithCounter(self::RFC_SECRET, '000000', 0, 59));
+    }
 }

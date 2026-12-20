@@ -107,6 +107,13 @@ check('admin lockout active', $store->adminLoginLockoutRemaining($adminKey) > 0,
 $store->clearAdminLoginFailures($adminKey);
 check('admin lockout cleared', $store->adminLoginLockoutRemaining($adminKey), 0);
 
+// TOTP replay counters ------------------------------------------------------
+$totpSecret = 'JBSWY3DPEHPK3PXP';
+check('totp first claim', $store->claimTotpCounter($totpSecret, 100), true);
+check('totp replay rejected', $store->claimTotpCounter($totpSecret, 100), false);
+check('totp next counter accepted', $store->claimTotpCounter($totpSecret, 101), true);
+check('totp last counter stored', $store->lastUsedTotpCounter($totpSecret), 101);
+
 // Middleware over the real store -------------------------------------------
 $middleware = new SecurityMiddleware($store, ['trusted_ips' => [], 'block_duration' => 60]);
 $middleware->blockIp($ip, 'selftest middleware', SecurityMiddleware::SEVERITY_HIGH);
@@ -186,9 +193,9 @@ while (is_array($row = $result->fetch_array(MYSQLI_NUM))) {
 }
 
 check('all tables present', count(array_intersect(
-    ['php_shield_ip_blocks', 'php_shield_incidents', 'php_shield_failed_attempts', 'php_shield_admin_login_attempts', 'php_shield_rate_counters', 'php_shield_ip_reputation', 'php_shield_reputation_queue'],
+    ['php_shield_ip_blocks', 'php_shield_incidents', 'php_shield_failed_attempts', 'php_shield_admin_login_attempts', 'php_shield_totp_counters', 'php_shield_rate_counters', 'php_shield_ip_reputation', 'php_shield_reputation_queue'],
     $tables
-)), 7);
+)), 8);
 
 $mysqli->close();
 

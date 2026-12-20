@@ -187,6 +187,38 @@ class AdminDashboardTest extends TestCase
         $this->assertTrue($dashboard->authenticate('admin', 'correct horse', $code));
     }
 
+    public function testTotpCodeCannotBeReplayedAcrossSessions(): void
+    {
+        $secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+        $config = $this->dashboardConfig(['admin' => $this->adminConfig(['totp_secret' => $secret])]);
+        $dashboard = new AdminDashboard($this->store, $config, $this->session, null, '203.0.113.5');
+        $code = Totp::code($secret);
+        $this->assertNotNull($code);
+        $this->assertTrue($dashboard->authenticate('admin', 'correct horse', $code));
+
+        $fresh = new AdminDashboard($this->store, $config, new FakeSession(), null, '203.0.113.5');
+        $this->assertFalse($fresh->authenticate('admin', 'correct horse', $code));
+
+        $nextCode = Totp::code($secret, time() + 30);
+        $this->assertNotNull($nextCode);
+        $this->assertTrue($fresh->authenticate('admin', 'correct horse', $nextCode));
+        $this->assertGreaterThan(0, $this->store->lastUsedTotpCounter($secret) ?? 0);
+    }
+
+    public function testWrongPasswordDoesNotConsumeTheTotpCounter(): void
+    {
+        $secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+        $dashboard = $this->dashboard(
+            ['admin' => $this->adminConfig(['totp_secret' => $secret])],
+            '203.0.113.5'
+        );
+        $code = Totp::code($secret);
+        $this->assertNotNull($code);
+        $this->assertFalse($dashboard->authenticate('admin', 'wrong password', $code));
+        $this->assertNull($this->store->lastUsedTotpCounter($secret));
+        $this->assertTrue($dashboard->authenticate('admin', 'correct horse', $code));
+    }
+
     public function testLoginRateLimitIsAppliedByIp(): void
     {
         $limiter = new FakeRateLimiter(false);

@@ -17,7 +17,7 @@ use Deynekin\PhpShield\Support\PayloadRedactor;
  * is a deliberate fail-open trade-off for a shared-hosting library: a database
  * hiccup must not take the site down. See docs/adr.md (ADR-006).
  */
-class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterface, MaintenanceStoreInterface, AdminLoginStoreInterface
+class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterface, MaintenanceStoreInterface, AdminLoginStoreInterface, TotpReplayStoreInterface
 {
     private const BLOCK_TYPES = ['temporary', 'permanent'];
 
@@ -383,6 +383,63 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         $stmt->close();
     }
 
+    public function claimTotpCounter(string $secret, int $counter): bool
+    {
+        $hash = hash('sha256', $secret);
+        $insert = $this->db->prepare(
+            'INSERT INTO php_shield_totp_counters (secret_hash, last_used_counter, updated_at)
+             VALUES (?, 0, NOW())
+             ON DUPLICATE KEY UPDATE secret_hash = secret_hash'
+        );
+
+        if ($insert === false) {
+            throw new \RuntimeException('Could not prepare the TOTP counter insert.');
+        }
+
+        $insert->bind_param('s', $hash);
+        $insert->execute();
+        $insert->close();
+
+        $update = $this->db->prepare(
+            'UPDATE php_shield_totp_counters
+             SET last_used_counter = ?, updated_at = NOW()
+             WHERE secret_hash = ? AND last_used_counter < ?'
+        );
+
+        if ($update === false) {
+            throw new \RuntimeException('Could not prepare the TOTP counter update.');
+        }
+
+        $update->bind_param('iss', $counter, $hash, $counter);
+        $update->execute();
+        $claimed = $update->affected_rows === 1;
+        $update->close();
+
+        return $claimed;
+    }
+
+    public function lastUsedTotpCounter(string $secret): ?int
+    {
+        $stmt = $this->db->prepare(
+            'SELECT last_used_counter FROM php_shield_totp_counters WHERE secret_hash = ? LIMIT 1'
+        );
+
+        if ($stmt === false) {
+            throw new \RuntimeException('Could not prepare the TOTP counter lookup.');
+        }
+
+        $hash = hash('sha256', $secret);
+        $stmt->bind_param('s', $hash);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $row = $result instanceof \mysqli_result ? $result->fetch_assoc() : null;
+        $stmt->close();
+
+        return is_array($row) && isset($row['last_used_counter']) && is_numeric($row['last_used_counter'])
+            ? (int) $row['last_used_counter']
+            : null;
+    }
+
     public function cleanup(int $retentionDays = 30): array
     {
         return [
@@ -604,6 +661,11 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
                 updated_at DATETIME NOT NULL,
                 KEY idx_last_failure (last_failure_at),
                 KEY idx_locked_until (locked_until)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            "CREATE TABLE IF NOT EXISTS php_shield_totp_counters (
+                secret_hash CHAR(64) NOT NULL PRIMARY KEY,
+                last_used_counter BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                updated_at DATETIME NOT NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
         ];
 

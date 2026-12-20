@@ -8,11 +8,12 @@ use Deynekin\PhpShield\Storage\AdminLoginStoreInterface;
 use Deynekin\PhpShield\Storage\BlockStoreInterface;
 use Deynekin\PhpShield\Storage\FailedAttemptStoreInterface;
 use Deynekin\PhpShield\Storage\MaintenanceStoreInterface;
+use Deynekin\PhpShield\Storage\TotpReplayStoreInterface;
 
 /**
  * In-memory block store so the shield can be tested without MySQL.
  */
-final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreInterface, FailedAttemptStoreInterface, MaintenanceStoreInterface
+final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreInterface, FailedAttemptStoreInterface, MaintenanceStoreInterface, TotpReplayStoreInterface
 {
     /**
      * @var array<string, array{type: string, severity: string, reason: string, expiresAt: int|null}>
@@ -33,6 +34,11 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
      * @var array<string, array{failures: int, lastFailureAt: int, lockedUntil: int|null}>
      */
     public array $adminLogins = [];
+
+    /**
+     * @var array<string, int>
+     */
+    public array $totpCounters = [];
 
     public function isBlocked(string $ip): bool
     {
@@ -180,6 +186,24 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
     public function clearAdminLoginFailures(string $key): void
     {
         unset($this->adminLogins[$key]);
+    }
+
+    public function claimTotpCounter(string $secret, int $counter): bool
+    {
+        $lastUsed = $this->totpCounters[$secret] ?? null;
+
+        if ($lastUsed !== null && $counter <= $lastUsed) {
+            return false;
+        }
+
+        $this->totpCounters[$secret] = $counter;
+
+        return true;
+    }
+
+    public function lastUsedTotpCounter(string $secret): ?int
+    {
+        return $this->totpCounters[$secret] ?? null;
     }
 
     public function cleanup(int $retentionDays = 30): array

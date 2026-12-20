@@ -53,6 +53,14 @@ CREATE TABLE IF NOT EXISTS php_shield_admin_login_attempts (
     KEY idx_locked_until (locked_until)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Highest accepted TOTP time-step per admin secret (hash = SHA-256 of the
+-- base32 secret). A code whose counter is <= last_used_counter is rejected.
+CREATE TABLE IF NOT EXISTS php_shield_totp_counters (
+    secret_hash CHAR(64) NOT NULL PRIMARY KEY,
+    last_used_counter BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Fixed-window rate limit counters: one row per key and window.
 -- The 2.1 table php_shield_rate_limit held one row per request and is no
 -- longer written; it can be dropped after upgrading.
