@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Deynekin\PhpShield\Tests;
 
 use Deynekin\PhpShield\Admin\AdminDashboard;
+use Deynekin\PhpShield\Support\Totp;
+use Deynekin\PhpShield\Tests\Support\FakeRateLimiter;
 use Deynekin\PhpShield\Tests\Support\FakeSession;
 use Deynekin\PhpShield\Tests\Support\InMemoryBlockStore;
 use PHPUnit\Framework\TestCase;
@@ -130,10 +132,90 @@ class AdminDashboardTest extends TestCase
         $this->assertSame('temporary', $this->store->blocks['198.51.100.9']['type']);
     }
 
+    public function testTemporaryBlockWithZeroDurationGetsDefaultLifetime(): void
+    {
+        $dashboard = $this->dashboard();
+
+        $dashboard->blockIp('198.51.100.10', 'test', 0, 'temporary');
+
+        $expiresAt = $this->store->blocks['198.51.100.10']['expiresAt'];
+
+        $this->assertIsInt($expiresAt);
+        $this->assertGreaterThan(time() + 3500, $expiresAt);
+    }
+
+    public function testPermanentBlockHasNoExpiry(): void
+    {
+        $dashboard = $this->dashboard();
+
+        $dashboard->blockIp('198.51.100.11', 'test', 0, 'permanent');
+
+        $this->assertNull($this->store->blocks['198.51.100.11']['expiresAt']);
+        $this->assertSame('permanent', $this->store->blocks['198.51.100.11']['type']);
+    }
+
+    public function testRequiredTotpCodeIsEnforced(): void
+    {
+        $secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+        $dashboard = $this->dashboard([
+            'admin' => $this->adminConfig(['totp_secret' => $secret]),
+        ]);
+
+        $this->assertTrue($dashboard->isTotpEnabled());
+        $this->assertFalse($dashboard->authenticate('admin', 'correct horse'));
+        $this->assertSame('invalid_credentials', $dashboard->getLastAuthError());
+
+        $code = Totp::code($secret);
+        $this->assertNotNull($code);
+        $this->assertTrue($dashboard->authenticate('admin', 'correct horse', $code));
+    }
+
+    public function testLoginRateLimitIsAppliedByIp(): void
+    {
+        $limiter = new FakeRateLimiter(false);
+        $dashboard = $this->dashboardWithRateLimiter($limiter, '203.0.113.5');
+
+        $this->assertFalse($dashboard->authenticate('admin', 'correct horse'));
+        $this->assertSame('rate_limited', $dashboard->getLastAuthError());
+        $this->assertSame(1, $limiter->calls);
+    }
+
+    public function testAdminActionsAreAudited(): void
+    {
+        $dashboard = $this->dashboard([], '203.0.113.5');
+
+        $this->assertTrue($dashboard->authenticate('admin', 'correct horse'));
+        $this->assertTrue($dashboard->blockIp('198.51.100.12', 'manual', 60));
+        $this->assertTrue($dashboard->unblockIp('198.51.100.12'));
+        $dashboard->logout();
+
+        $types = array_map(
+            static fn (array $incident): string => (string) ($incident['type'] ?? ''),
+            $this->store->incidents
+        );
+
+        $this->assertContains('admin_login_success', $types);
+        $this->assertContains('admin_block', $types);
+        $this->assertContains('admin_unblock', $types);
+        $this->assertContains('admin_logout', $types);
+
+        $audit = $dashboard->recentAuditLog(10);
+        $this->assertGreaterThanOrEqual(4, count($audit));
+    }
+
+    public function testFailedLoginIsAuditedAndReportsReason(): void
+    {
+        $dashboard = $this->dashboard([], '203.0.113.5');
+
+        $this->assertFalse($dashboard->authenticate('admin', 'wrong'));
+        $this->assertSame('invalid_credentials', $dashboard->getLastAuthError());
+        $this->assertSame('admin_login_failed', $this->store->incidents[0]['type'] ?? null);
+    }
+
     /**
      * @param array<string, mixed> $overrides
      */
-    private function dashboard(array $overrides = []): AdminDashboard
+    private function dashboard(array $overrides = [], string $clientIp = ''): AdminDashboard
     {
         $config = array_merge([
             'admin' => $this->adminConfig(),
@@ -143,7 +225,20 @@ class AdminDashboardTest extends TestCase
             'redis' => ['password' => 'redis-secret', 'host' => '127.0.0.1'],
         ], $overrides);
 
-        return new AdminDashboard($this->store, $config, $this->session);
+        return new AdminDashboard($this->store, $config, $this->session, null, $clientIp);
+    }
+
+    private function dashboardWithRateLimiter(FakeRateLimiter $limiter, string $clientIp): AdminDashboard
+    {
+        $config = [
+            'admin' => $this->adminConfig(),
+            'mode' => 'monitor',
+            'enabled_rules' => ['xss'],
+            'rate_limiter' => 'database',
+            'redis' => ['password' => 'redis-secret', 'host' => '127.0.0.1'],
+        ];
+
+        return new AdminDashboard($this->store, $config, $this->session, $limiter, $clientIp);
     }
 
     /**

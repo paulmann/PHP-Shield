@@ -6,7 +6,7 @@ a real deployment of this pattern.
 ## 1. Observe before you enforce
 
 - [ ] `mode = monitor`
-- [ ] `auto_migrate = true` for the first run (or apply `../migrations/schema.sql` yourself)
+- [ ] `auto_migrate = true` for the first run (or apply `../migrations/schema.sql` yourself; `../config/production.php` sets it to `false`)
 - [ ] the dashboard shows live statistics
 - [ ] `php_shield_incidents` is filling with type, severity, endpoint and field
 
@@ -20,13 +20,14 @@ a real deployment of this pattern.
 
 ## 3. Harden the storage
 
-- [ ] `auto_migrate = false` — no DDL on the request path
-- [ ] `migrations/schema.sql` applied, schema drift checked (`tools/db-selftest.php`)
+- [ ] `auto_migrate = false` — no DDL on the request path (`config/production.php` sets this)
+- [ ] `migrations/schema.sql` applied (`php_shield_rate_counters` included), schema drift checked (`tools/db-selftest.php`)
 - [ ] the database user of the shield has no `DROP`, `GRANT` or `FILE` privilege
 - [ ] `DatabaseRateLimiter::prune()` and `cleanup()` are scheduled
 - [ ] `tools/reputation-worker.php` runs from cron every minute when `ip_reputation.enabled` is true
   (async mode); `--status` shows the queue size
-- [ ] The reputation queue is drained: `SELECT COUNT(*) FROM php_shield_reputation_queue` stays small
+- [ ] The reputation queue is drained: `SELECT COUNT(*) FROM php_shield_reputation_queue` stays small;
+  `ip_reputation.max_queue` caps it if the worker stops
 
 ## 4. Concurrency
 
@@ -44,9 +45,13 @@ a real deployment of this pattern.
 ## 6. Dashboard
 
 - [ ] `admin.password_hash` set from the environment; an empty hash disables login
-- [ ] HTTPS only, `cookie_secure` resolved from `$_SERVER['HTTPS']`
+- [ ] `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME` set in the environment — the panel refuses to start otherwise
+- [ ] HTTPS only, `cookie_secure` resolved from `$_SERVER['HTTPS']` (or set to `true` by `config/production.php`)
+- [ ] `admin.allowed_ips` filled (the panel warns while it is empty)
+- [ ] `admin.totp_secret` configured if the panel is reachable from outside a trusted network
 - [ ] path restricted at the web-server level (allowlist, VPN or HTTP auth)
 - [ ] no secret in the dashboard's configuration file (`/public/admin/config.php` is git-ignored)
+- [ ] review the admin audit log (`admin_*` incidents) after the first login
 
 ## 7. Headers and response
 

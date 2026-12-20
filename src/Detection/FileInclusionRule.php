@@ -19,11 +19,15 @@ class FileInclusionRule extends AbstractRule
     public function check(string $value, string $fieldName): array
     {
         $patterns = [
-            '/\b(include|require)(_once)?\s*\(\s*[\'"]?(https?|ftp|php):/i' => 80,
-            '/\b(include|require)(_once)?\s*\(\s*[\'"]?\.\.\//' => 70,
-            '/file_get_contents\s*\(\s*[\'"]?(https?|ftp):/i' => 60,
-            '/php:\/\/filter/i' => 85,
-            '/php:\/\/input/i' => 75,
+            '/\bphp:\/\/filter\b/i' => 85,
+            '/\bphp:\/\/input\b/i' => 75,
+            '/\bexpect:\/\//i' => 90,
+            '/\bphar:\/\//i' => 85,
+            '/\b(?:php|data|zip|glob|compress\.zlib|ogg|rar|file):\/\//i' => 70,
+            '/\b(?:include|require)(?:_once)?\s*\(?\s*[\'"]?\s*(?:https?|ftp):\/\//i' => 80,
+            '/\b(?:include|require)(?:_once)?\s*\(?\s*[\'"]?\s*\.\.\//i' => 70,
+            '/\b(?:include|require)(?:_once)?\s*\(?\s*[\'"]?\s*\/(?:etc|proc|var|tmp|home)\//i' => 65,
+            '/\bfile_get_contents\s*\(\s*[\'"]?(?:https?|ftp):/i' => 60,
         ];
 
         foreach ($patterns as $pattern => $score) {

@@ -16,9 +16,17 @@ final class ArrayReputationQueue implements ReputationQueueInterface
      */
     private array $entries = [];
 
+    public function __construct(private readonly int $maxSize = 0)
+    {
+    }
+
     public function push(string $ip): void
     {
         if ($ip === '' || isset($this->entries[$ip])) {
+            return;
+        }
+
+        if ($this->maxSize > 0 && count($this->entries) >= $this->maxSize) {
             return;
         }
 

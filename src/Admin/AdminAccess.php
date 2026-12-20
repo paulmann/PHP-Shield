@@ -35,6 +35,10 @@ final class AdminAccess
     {
         $this->config = Config::fromArray($config);
         $this->resolver = $resolver ?? new IpResolver($this->config->stringList('trusted_proxies'));
+
+        // Validate the allowlist eagerly so a typo fails loudly instead of
+        // producing a panel that silently denies every address.
+        $this->allowedIps();
     }
 
     /**
@@ -63,9 +67,17 @@ final class AdminAccess
 
             $item = trim($item);
 
-            if ($item !== '') {
-                $list[] = $item;
+            if ($item === '') {
+                continue;
             }
+
+            if (!CidrMatcher::isValidRange($item)) {
+                throw new ConfigurationException(
+                    "Configuration key 'admin.allowed_ips' contains an invalid address or CIDR range: '{$item}'."
+                );
+            }
+
+            $list[] = $item;
         }
 
         return $list;

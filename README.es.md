@@ -9,7 +9,7 @@
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
 [![PHP Version](https://img.shields.io/badge/php-8.1--8.5-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-120-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-184-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
@@ -239,14 +239,14 @@ Comportamiento que importa en producción:
 
 | Regla | Categoría | Puntuación | Notas |
 |---|---|---|---|
-| `sql_injection` | inyección | 25–80 | `UNION SELECT`, consultas apiladas, `SLEEP`, tautologías |
-| `xss` | xss | 40–90 | etiquetas script/iframe/object, manejadores de eventos, `javascript:` |
-| `command_injection` | inyección | 60–85 | familia `system()`, tuberías hacia comandos, acentos graves de comandos |
-| `path_traversal` | ruta | 60–95 | `../` repetidos, `/etc/passwd`, `.ssh`, `/proc/self` |
-| `file_inclusion` | inclusión | 60–85 | inclusiones remotas, envoltorios `php://` |
-| `suspicious_header` | encabezados | 60–70 | User-Agents de escáneres (sqlmap, nikto, nmap, …) |
+| `sql_injection` | inyección | 25–80 | `UNION SELECT`, consultas apiladas, `SLEEP`, `WAITFOR`, tautologías, ofuscación con comentarios/`CHAR()`/`CONCAT()` |
+| `xss` | xss | 40–90 | etiquetas script/iframe/object, manejadores `on*`, URI `javascript:`/`data:`, `srcdoc` |
+| `command_injection` | inyección | 60–85 | familia `system()`, separadores/saltos de línea, `$()`, `${IFS}`, tuberías, acentos graves, shells de Windows |
+| `path_traversal` | ruta | 60–95 | `../` repetidos, `/etc/passwd`, `.ssh`, `/proc/self`, traversals codificados, `.htaccess` |
+| `file_inclusion` | inclusión | 60–90 | inclusiones remotas, envoltorios `php://`, `data://`, `expect://`, `phar://`, `zip://` |
+| `suspicious_header` | encabezados | 60–70 | User-Agents de escáneres (sqlmap, nikto, nmap, nuclei, ffuf, …) |
 
-Los valores se escanean tal como se reciben y después de la decodificación de URL, además del `REQUEST_URI` sin procesar, de modo que `%3Cscript%3E` se detecta. Se registra un hallazgo por regla y por campo, así que un payload con doble codificación no puede inflar su puntuación.
+Los valores se escanean tal como se reciben y tras hasta tres pasadas de decodificación (URL, `stripslashes`, entidades HTML, eliminación de NUL), además de nombres de parámetros, el `REQUEST_URI` sin procesar, el cuerpo/JSON sin procesar (hasta `max_body_scan_bytes`) y los encabezados listados en `scan_headers`. Se registra un hallazgo por regla y por campo, así que un payload con doble codificación no puede inflar su puntuación.
 
 ### Reglas personalizadas
 
@@ -291,7 +291,7 @@ La limitación de tasa tiene su propia ventana corta (`rate_limit_block_duration
 
 | Backend | Cómo cuenta | Cuándo usarlo |
 |---|---|---|
-| `DatabaseRateLimiter` | dos sentencias (contar, insertar) sobre `php_shield_rate_limit` | tráfico bajo y medio; llamar a `prune()` según una programación |
+| `DatabaseRateLimiter` | un contador atómico de ventana fija sobre `php_shield_rate_counters` (una fila por clave y ventana) | tráfico bajo y medio; llamar a `prune()` según una programación |
 | `RedisRateLimiter` | `INCR` + `EXPIRE` atómicos | tráfico concurrente; falla en abierto y deja constancia si Redis no está disponible |
 
 Los límites predeterminados son 60/minuto, 1 000/hora y 10 000/día por dirección y endpoint. Ambos backends implementan `RateLimiterInterface`, así que se puede conectar un limitador existente.
@@ -319,16 +319,20 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 Cuando un contador de intentos fallidos alcanza `max_failed_attempts` (25), la siguiente solicitud desde esa dirección se bloquea una vez y el contador se restablece.
 
-Tablas: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_limit`, `php_shield_ip_reputation`. Todas las expiraciones las calcula la base de datos (`NOW()`, `DATE_ADD`), de modo que una diferencia de zona horaria entre PHP y MySQL no puede hacer expirar un bloqueo recién creado.
+Tablas: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. Todas las expiraciones las calcula la base de datos (`NOW()`, `DATE_ADD`), de modo que una diferencia de zona horaria entre PHP y MySQL no puede hacer expirar un bloqueo recién creado.
 
 ## Panel de administración
 
 `public/admin/index.php` — estadísticas, bloqueos activos, bloqueo y desbloqueo manuales, configuración enmascarada.
 
-- cada formulario que modifica el estado lleva un token anti-CSRF por sesión;
-- el inicio de sesión está limitado por tasa (5 fallos → 5 min de bloqueo) y el id de sesión se regenera al iniciar sesión;
-- la cookie de sesión es `HttpOnly`, `SameSite=Strict`, `Secure` en HTTPS;
-- el volcado de la configuración enmascara contraseñas, tokens y claves antes de renderizarse.
+- cada POST, incluido el inicio de sesión, lleva un token anti-CSRF por sesión que rota tras cada cambio de estado exitoso;
+- el inicio de sesión está limitado por IP mediante el limitador (`admin.login_limit` / `admin.login_window`) y por sesión (5 fallos → 5 min de bloqueo); el id de sesión se regenera al iniciar sesión;
+- la cookie de sesión es `HttpOnly`, `SameSite=Strict`, `Secure` en HTTPS, con modo estricto de sesión activado;
+- el volcado de la configuración enmascara contraseñas, tokens y claves antes de renderizarse;
+- la 2FA TOTP opcional (`admin.totp_secret`, RFC 6238, 30 s, 6 dígitos) se exige cuando está configurada;
+- las acciones de administración (inicio y cierre de sesión, bloqueo, desbloqueo) se escriben en el diario de incidentes como registros `admin_*` y se muestran en el panel;
+- el panel exige `DB_HOST`, `DB_USER`, `DB_PASS` y `DB_NAME` del entorno (sin recurrir a `root` ni a una contraseña vacía);
+- una **lista blanca de IP** (`admin.allowed_ips`, **desactivada por defecto** y mostrada como aviso en el panel) puede restringir el panel a redes conocidas; una dirección fuera de la lista recibe `403` antes de que el dashboard abra una conexión a la base de datos.
 
 Genere un hash y proteja también el endpoint a nivel del servidor web:
 
@@ -371,7 +375,7 @@ Las decisiones de diseño, las alternativas y sus consecuencias quedan recogidas
 ## Pruebas
 
 ```bash
-composer test          # PHPUnit, 120 tests, no database needed
+composer test          # PHPUnit, 184 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
@@ -388,10 +392,10 @@ La CI ejecuta PHP 8.1 – 8.5, PHPUnit, PHPStan en nivel máximo, el estándar d
 
 1. Ejecute en modo `monitor` durante unos días.
 2. Lea `php_shield_incidents` y ajuste `block_threshold` o desactive las reglas ruidosas.
-3. Aplique `migrations/schema.sql` y establezca `auto_migrate` en `false`.
+3. Aplique `migrations/schema.sql` y establezca `auto_migrate` en `false`: `config/production.php` es un preset que también lee la configuración de admin y proxy del entorno.
 4. Cambie el limitador de tasa a Redis para el tráfico concurrente.
 5. Complete `trusted_proxies` si está detrás de un proxy inverso: los encabezados reenviados se respetan **solo** desde esas direcciones, y la cadena se lee de derecha a izquierda.
-6. Proteja el panel de administración; defina un hash de contraseña robusto.
+6. Proteja el panel de administración; defina un hash de contraseña robusto, complete `admin.allowed_ips`, considere `admin.totp_secret` y proporcione credenciales de base de datos solo mediante variables de entorno `DB_*`.
 7. Programe `cleanup()` (retención) y `DatabaseRateLimiter::prune()`.
 8. Active `ip_reputation` con AbuseIPDB.com y mantenga AbuseIPDB.ru como alternativa.
 9. Añada `SecurityHeaders::send()` al principio de la solicitud.

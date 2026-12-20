@@ -9,7 +9,7 @@
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
 [![PHP Version](https://img.shields.io/badge/php-8.1--8.5-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-120-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-184-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
@@ -239,14 +239,14 @@ php tools/live-abuseipdb.php 8.8.8.8
 
 | Правило | Категория | Баллы | Примечания |
 |---|---|---|---|
-| `sql_injection` | инъекция | 25–80 | `UNION SELECT`, многостатементные запросы, `SLEEP`, тавтологии |
-| `xss` | xss | 40–90 | теги script/iframe/object, обработчики событий, `javascript:` |
-| `command_injection` | инъекция | 60–85 | семейство `system()`, конвейеры в команды, обратные кавычки команд |
-| `path_traversal` | путь | 60–95 | повторяющиеся `../`, `/etc/passwd`, `.ssh`, `/proc/self` |
-| `file_inclusion` | включение | 60–85 | удалённые включения, обёртки `php://` |
-| `suspicious_header` | заголовки | 60–70 | User-Agent сканеров (sqlmap, nikto, nmap, …) |
+| `sql_injection` | инъекция | 25–80 | `UNION SELECT`, многостатементные запросы, `SLEEP`, `WAITFOR`, тавтологии, обфускация комментариями/`CHAR()`/`CONCAT()` |
+| `xss` | xss | 40–90 | теги script/iframe/object, обработчики `on*`, URI `javascript:`/`data:`, `srcdoc` |
+| `command_injection` | инъекция | 60–85 | семейство `system()`, разделители/переводы строк, `$()`, `${IFS}`, конвейеры, бэктики, Windows-оболочки |
+| `path_traversal` | путь | 60–95 | повторяющиеся `../`, `/etc/passwd`, `.ssh`, `/proc/self`, закодированный обход, `.htaccess` |
+| `file_inclusion` | включение | 60–90 | удалённые включения, обёртки `php://`, `data://`, `expect://`, `phar://`, `zip://` |
+| `suspicious_header` | заголовки | 60–70 | User-Agent сканеров (sqlmap, nikto, nmap, nuclei, ffuf, …) |
 
-Значения сканируются как есть и после URL-декодирования, а также сырой `REQUEST_URI`, поэтому `%3Cscript%3E` перехватывается. По каждому правилу и полю фиксируется одна находка, поэтому дважды закодированная нагрузка не может завысить свой балл.
+Значения сканируются как есть и после до трёх проходов декодирования (URL-декодирование, `stripslashes`, HTML-сущности, удаление NUL), а также имена параметров, сырой `REQUEST_URI`, сырое тело/JSON (до `max_body_scan_bytes`) и заголовки из `scan_headers`. По каждому правилу и полю фиксируется одна находка, поэтому дважды закодированная нагрузка не может завысить свой балл.
 
 ### Свои правила
 
@@ -291,7 +291,7 @@ RuleFactory::register('my_rule', MyRule::class);
 
 | Бэкенд | Как считает | Когда использовать |
 |---|---|---|
-| `DatabaseRateLimiter` | два запроса (подсчёт, вставка) к `php_shield_rate_limit` | низкий и средний трафик; вызывайте `prune()` по расписанию |
+| `DatabaseRateLimiter` | один атомарный счётчик фиксированного окна на `php_shield_rate_counters` (одна строка на ключ и окно) | низкий и средний трафик; вызывайте `prune()` по расписанию |
 | `RedisRateLimiter` | атомарные `INCR` + `EXPIRE` | конкурентный трафик; при недоступности Redis работает fail open и пишет в лог |
 
 Ограничения по умолчанию — 60/минуту, 1 000/час и 10 000/сутки на адрес и эндпоинт. Оба бэкенда реализуют `RateLimiterInterface`, поэтому можно подключить уже имеющийся лимитер.
@@ -319,16 +319,20 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 Когда счётчик неудачных попыток достигает `max_failed_attempts` (25), следующий запрос с этого адреса блокируется один раз, а счётчик очищается.
 
-Таблицы: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_limit`, `php_shield_ip_reputation`. Все сроки истечения вычисляет база данных (`NOW()`, `DATE_ADD`), поэтому расхождение часовых поясов PHP и MySQL не может погасить свежую блокировку.
+Таблицы: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. Все сроки истечения вычисляет база данных (`NOW()`, `DATE_ADD`), поэтому расхождение часовых поясов PHP и MySQL не может погасить свежую блокировку.
 
 ## Панель администратора
 
 `public/admin/index.php` — статистика, активные блокировки, ручная блокировка и разблокировка, конфигурация с маскированием.
 
-- каждая форма, меняющая состояние, несёт посессионный анти-CSRF токен;
-- вход ограничен по частоте (5 неудач → блокировка на 5 мин), идентификатор сессии перегенерируется при входе;
-- cookie сессии — `HttpOnly`, `SameSite=Strict`, `Secure` на HTTPS;
-- дамп конфигурации маскирует пароли, токены и ключи перед отображением.
+- каждый POST, включая вход, несёт посессионный анти-CSRF токен, который ротируется после каждого успешного изменения состояния;
+- вход ограничен по частоте по IP через лимитер (`admin.login_limit` / `admin.login_window`) и по сессии (5 неудач → блокировка на 5 мин); идентификатор сессии перегенерируется при входе;
+- cookie сессии — `HttpOnly`, `SameSite=Strict`, `Secure` на HTTPS, включён строгий режим сессий;
+- дамп конфигурации маскирует пароли, токены и ключи перед отображением;
+- опциональная 2FA по TOTP (`admin.totp_secret`, RFC 6238, 30 с, 6 цифр) применяется, если задана;
+- действия администратора (вход, выход, блокировка, разблокировка) пишутся в журнал инцидентов как записи `admin_*` и показываются в панели;
+- панель требует `DB_HOST`, `DB_USER`, `DB_PASS` и `DB_NAME` из окружения (без отката на `root` или пустой пароль);
+- **IP-allowlist** (`admin.allowed_ips`, **по умолчанию выключен** и показывается предупреждением в панели) может ограничить панель известными сетями; адрес вне списка получает `403` до открытия соединения с БД.
 
 Сгенерируйте хэш и дополнительно защитите эндпоинт на уровне веб-сервера:
 
@@ -371,7 +375,7 @@ src/
 ## Тестирование
 
 ```bash
-composer test          # PHPUnit, 120 tests, no database needed
+composer test          # PHPUnit, 184 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
@@ -388,10 +392,10 @@ CI прогоняет PHP 8.1 – 8.5, PHPUnit, PHPStan уровня max, ста
 
 1. Поработайте несколько дней в режиме `monitor`.
 2. Прочитайте `php_shield_incidents` и настройте `block_threshold` / отключите шумные правила.
-3. Примените `migrations/schema.sql` и установите `auto_migrate` в `false`.
+3. Примените `migrations/schema.sql` и установите `auto_migrate` в `false` — `config/production.php` — пресет, который также читает настройки admin и прокси из окружения.
 4. Переведите лимитер на Redis для конкурентного трафика.
 5. Заполните `trusted_proxies`, если вы за обратным прокси — forwarded-заголовки принимаются **только** от этих адресов, и цепочка читается справа налево.
-6. Защитите панель администратора; задайте стойкий хэш пароля.
+6. Защитите панель администратора; задайте стойкий хэш пароля, заполните `admin.allowed_ips`, рассмотрите `admin.totp_secret`, а учётные данные БД передавайте только через переменные окружения `DB_*`.
 7. Запланируйте `cleanup()` (сроки хранения) и `DatabaseRateLimiter::prune()`.
 8. Включите `ip_reputation` с AbuseIPDB.com, оставив AbuseIPDB.ru как резерв.
 9. Добавьте `SecurityHeaders::send()` в начале обработки запроса.

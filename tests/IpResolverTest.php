@@ -118,4 +118,37 @@ class IpResolverTest extends TestCase
 
         $this->assertSame('203.0.113.44', $resolver->resolve($server));
     }
+
+    public function testRejectsCatchAllTrustedProxyRange(): void
+    {
+        $this->expectException(\Deynekin\PhpShield\Exception\ConfigurationException::class);
+
+        new IpResolver(['0.0.0.0/0']);
+    }
+
+    public function testRejectsIpv6CatchAllTrustedProxyRange(): void
+    {
+        $this->expectException(\Deynekin\PhpShield\Exception\ConfigurationException::class);
+
+        new IpResolver(['::/0']);
+    }
+
+    public function testRejectsInvalidTrustedProxyRange(): void
+    {
+        $this->expectException(\Deynekin\PhpShield\Exception\ConfigurationException::class);
+
+        new IpResolver(['not-a-cidr']);
+    }
+
+    public function testSpoofedForwardedHeaderWithPortIsIgnoredFromUntrustedClient(): void
+    {
+        $resolver = new IpResolver(['10.0.0.0/8']);
+        $server = [
+            'REMOTE_ADDR' => '203.0.113.5',
+            'HTTP_X_FORWARDED_FOR' => '10.0.0.1:1234',
+            'HTTP_X_REAL_IP' => '10.0.0.2',
+        ];
+
+        $this->assertSame('203.0.113.5', $resolver->resolve($server));
+    }
 }

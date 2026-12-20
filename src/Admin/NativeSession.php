@@ -36,6 +36,9 @@ final class NativeSession implements SessionInterface
             return;
         }
 
+        @ini_set('session.use_strict_mode', '1');
+        @ini_set('session.use_only_cookies', '1');
+
         $name = $this->options['name'] ?? 'php_shield_admin';
 
         if (is_string($name) && preg_match('/^[A-Za-z0-9]{1,64}$/', $name) === 1) {

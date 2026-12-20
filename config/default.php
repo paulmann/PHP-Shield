@@ -17,10 +17,30 @@ return [
     // application (routing, rewrites) still hit the server.
     'scan_request_uri' => true,
 
+    // Also scan the raw request body (JSON fields are unpacked recursively).
+    // The caller may pass the body as the fifth inspect() argument; in web
+    // SAPIs the shield reads php://input up to max_body_scan_bytes.
+    'scan_raw_body' => true,
+    'max_body_scan_bytes' => 65536,
+
+    // Request headers scanned in addition to User-Agent. Values are checked
+    // with every enabled rule; Cookie and authorization-like fields are
+    // redacted in the incident journal.
+    'scan_headers' => [
+        'HTTP_REFERER',
+        'HTTP_ORIGIN',
+        'HTTP_COOKIE',
+        'HTTP_X_FORWARDED_FOR',
+        'HTTP_X_REAL_IP'
+    ],
+
     // Score thresholds
     'block_threshold' => 50,
     'challenge_threshold' => 30,
     'suspicious_threshold' => 20, // journaled once per 10 minutes, never blocked
+
+    // Journal throttle for repeated monitor/flag findings from one address.
+    'incident_throttle_seconds' => 600,
 
     // Block durations (seconds)
     'block_duration' => 3600,
@@ -38,6 +58,7 @@ return [
 
     // Create the tables on first use. Set to false in production and apply
     // migrations/schema.sql instead, so no DDL runs on the request path.
+    // config/production.php is a ready preset with auto_migrate = false.
     'auto_migrate' => true,
 
     // Loopback only by default. Add your office/monitoring ranges explicitly:
@@ -103,6 +124,7 @@ return [
         'timeout' => 2,
         'queue_batch' => 50, // addresses claimed per worker run
         'per_run' => 100,    // lookups per worker run (quota guard)
+        'max_queue' => 10000, // hard cap on the waiting queue; 0 = unlimited
         'retry_after' => 300, // retry delay for a failed lookup
         'circuit_breaker' => [
             'failures' => 5,
@@ -136,11 +158,18 @@ return [
         'cookie_samesite' => 'Strict',
         // null = decide from $_SERVER['HTTPS']
         'cookie_secure' => null,
+        // IP-based login throttle consumed through the rate limiter.
+        'login_limit' => 5,
+        'login_window' => 300,
+        // Optional TOTP 2FA (base32 secret, RFC 6238, 30 s, 6 digits).
+        // Leave empty to disable; the dashboard shows a warning while the IP
+        // allowlist is empty.
+        'totp_secret' => '',
         // IP allowlist for the dashboard. DISABLED by default (an empty list
         // means no restriction). Fill it to restrict the panel to known
         // networks; an address outside the list gets 403 before the dashboard
         // touches the database. Forwarded headers are honoured only from
-        // `trusted_proxies` above.
+        // `trusted_proxies` above. Use config/production.php to enforce.
         'allowed_ips' => [
             // '203.0.113.0/24',
             // '198.51.100.7',

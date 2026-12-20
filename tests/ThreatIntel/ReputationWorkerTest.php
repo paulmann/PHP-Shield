@@ -120,6 +120,17 @@ class ReputationWorkerTest extends TestCase
         $this->assertSame(0, (new ReputationWorker($queue, $checker))->drain()['queued']);
     }
 
+    public function testQueueRespectsMaximumSize(): void
+    {
+        $queue = new ArrayReputationQueue(2);
+        $queue->push('203.0.113.1');
+        $queue->push('203.0.113.2');
+        $queue->push('203.0.113.3');
+
+        $this->assertSame(2, $queue->size());
+        $this->assertNotContains('203.0.113.3', $queue->claim(10));
+    }
+
     private function checker(FakeTransport $transport, ReputationQueueInterface $queue): ReputationChecker
     {
         return new ReputationChecker(

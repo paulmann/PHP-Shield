@@ -13,10 +13,14 @@ It shows:
 | Control | Behaviour |
 |---|---|
 | Authentication | `admin.username` plus `admin.password_hash`; an empty hash disables login entirely |
-| Login throttling | 5 failures → 5-minute lockout for that address |
-| Session | id regenerated on login, idle timeout `admin.session_timeout` (1 h) |
+| Two-factor authentication | optional TOTP (`admin.totp_secret`, RFC 6238, 30 s, 6 digits) enforced when configured |
+| Login throttling | IP throttle through the rate limiter (`admin.login_limit` / `admin.login_window`, 5 attempts per 300 s) plus the session lockout (5 failures → 5 min) |
+| Session | id regenerated on login, strict session mode, idle timeout `admin.session_timeout` (1 h) |
 | Cookie | `HttpOnly`, `SameSite=Strict` by default, `Secure` on HTTPS |
-| CSRF | every state-changing form carries a per-session token |
+| CSRF | every POST, including login, carries a per-session token that rotates after each successful state change |
+| Audit log | login success/failure, logout, block and unblock are recorded as `admin_*` incidents with the client IP and shown in the panel |
+| Database credentials | `DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME` are required from the environment; no fallback to `root` or an empty password |
+| IP allowlist | `admin.allowed_ips`; empty is disabled and the panel shows a warning |
 | Output | the configuration dump masks credentials before rendering; incident context is HTML-escaped |
 
 The masked dump is not a licence to put a secret in the configuration file: read keys from the
@@ -37,15 +41,29 @@ $config['admin'] = [
     'session_timeout' => 3600,
     'cookie_samesite' => 'Strict',
     'cookie_secure' => null,          // null = decide from $_SERVER['HTTPS']
-    'allowed_ips' => [],              // empty = no IP restriction (default)
+    'login_limit' => 5,               // IP login attempts per window
+    'login_window' => 300,            // seconds
+    'totp_secret' => '',              // optional base32 TOTP secret
+    'allowed_ips' => [],              // empty = no IP restriction (default, warning shown)
 ];
 ```
+
+`public/admin/index.php` reads `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME` from the environment; it
+refuses to start (HTTP 500) if any of them is missing or empty. `config/production.php` reads
+`PHP_SHIELD_ADMIN_HASH`, `PHP_SHIELD_ADMIN_TOTP_SECRET` and `PHP_SHIELD_ADMIN_ALLOWED_IPS`.
+
+## Two-factor authentication
+
+Set `admin.totp_secret` to the base32 secret of an authenticator app. The login form then asks for a
+6-digit code; a wrong or missing code fails the login and counts toward the lockout. Leave the key
+empty to disable 2FA.
 
 ## IP allowlist
 
 The gate is **off by default**: an empty `admin.allowed_ips` lets everyone reach the login form, which
-still needs the password hash. Fill the list and the panel answers `403` to any other address — before
-the dashboard opens a database connection.
+still needs the password hash, and the panel shows a warning while the list is empty. Fill the list
+and the panel answers `403` to any other address — before the dashboard opens a database connection.
+Entries are validated eagerly; an invalid CIDR raises `ConfigurationException`.
 
 ```php
 'allowed_ips' => [
@@ -83,9 +101,16 @@ password is the only thing between an attacker and a "block permanently" button.
 - **The configuration view is a diagnostic.** If the dashboard shows `mode = monitor` while you
   expected blocking, the deployed configuration is not the one you think.
 
+## Audit log
+
+Admin actions write `admin_login_success`, `admin_login_failed`, `admin_logout`, `admin_block` and
+`admin_unblock` incidents (with `client_ip` in the context); the latest 20 are listed on the
+dashboard. Failed-login records are throttled per address so a brute-force attempt cannot flood the
+journal.
+
 ## Not included on purpose
 
-- multi-user accounts, roles and an audit log — the dashboard is a single-operator tool;
+- multi-user accounts and roles — the dashboard is a single-operator tool;
 - editing configuration from the browser — a web form that rewrites the security configuration is a
   privilege-escalation surface;
 - issuing API tokens — integrate the state API in your own admin instead.

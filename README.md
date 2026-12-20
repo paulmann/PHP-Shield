@@ -9,7 +9,7 @@
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
 [![PHP Version](https://img.shields.io/badge/php-8.1--8.5-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-120-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-184-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
@@ -237,14 +237,14 @@ Behaviour that matters in production:
 
 | Rule | Category | Score | Notes |
 |---|---|---|---|
-| `sql_injection` | injection | 25–80 | `UNION SELECT`, stacked queries, `SLEEP`, tautologies |
-| `xss` | xss | 40–90 | script/iframe/object tags, event handlers, `javascript:` |
-| `command_injection` | injection | 60–85 | `system()` family, pipes to commands, command backticks |
-| `path_traversal` | path | 60–95 | repeated `../`, `/etc/passwd`, `.ssh`, `/proc/self` |
-| `file_inclusion` | inclusion | 60–85 | remote includes, `php://` wrappers |
-| `suspicious_header` | headers | 60–70 | scanner User-Agents (sqlmap, nikto, nmap, …) |
+| `sql_injection` | injection | 25–80 | `UNION SELECT`, stacked queries, `SLEEP`, `WAITFOR`, tautologies, comment/`CHAR()`/`CONCAT()` obfuscation |
+| `xss` | xss | 40–90 | script/iframe/object tags, `on*` handlers, `javascript:`/`data:` URIs, `srcdoc` |
+| `command_injection` | injection | 60–85 | `system()` family, separators/newlines, `$()`, `${IFS}`, pipes, backticks, Windows shells |
+| `path_traversal` | path | 60–95 | repeated `../`, `/etc/passwd`, `.ssh`, `/proc/self`, encoded traversal, `.htaccess` |
+| `file_inclusion` | inclusion | 60–90 | remote includes, `php://`, `data://`, `expect://`, `phar://`, `zip://` wrappers |
+| `suspicious_header` | headers | 60–70 | scanner User-Agents (sqlmap, nikto, nmap, nuclei, ffuf, …) |
 
-Values are scanned both as received and after URL decoding, plus the raw `REQUEST_URI`, so `%3Cscript%3E` is caught. One finding per rule and field is recorded, so a twice-encoded payload cannot inflate its score.
+Values are scanned as received and after up to three decode passes (URL decoding, `stripslashes`, HTML entities, NUL stripping), plus parameter names, the raw `REQUEST_URI`, the raw body/JSON (up to `max_body_scan_bytes`), and the headers listed in `scan_headers`. One finding per rule and field is recorded, so a twice-encoded payload cannot inflate its score.
 
 ### Custom rules
 
@@ -289,7 +289,7 @@ Rate limiting has its own short window (`rate_limit_block_duration`, 300 s) so a
 
 | Backend | How it counts | Use it when |
 |---|---|---|
-| `DatabaseRateLimiter` | two statements (count, insert) on `php_shield_rate_limit` | low and medium traffic; call `prune()` on a schedule |
+| `DatabaseRateLimiter` | one atomic fixed-window counter on `php_shield_rate_counters` (one row per key and window) | low and medium traffic; call `prune()` on a schedule |
 | `RedisRateLimiter` | atomic `INCR` + `EXPIRE` | concurrent traffic; fails open and logs if Redis is unreachable |
 
 Default limits are 60/minute, 1 000/hour and 10 000/day per address and endpoint. Both backends implement `RateLimiterInterface`, so an existing limiter can be plugged in.
@@ -317,17 +317,20 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 When a failed-attempt counter reaches `max_failed_attempts` (25), the next request from that address is blocked once and the counter is cleared.
 
-Tables: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_limit`, `php_shield_ip_reputation`. All expiries are computed by the database (`NOW()`, `DATE_ADD`), so a PHP/MySQL time-zone difference cannot expire a fresh block.
+Tables: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. All expiries are computed by the database (`NOW()`, `DATE_ADD`), so a PHP/MySQL time-zone difference cannot expire a fresh block.
 
 ## Admin dashboard
 
 `public/admin/index.php` — statistics, active blocks, manual block/unblock, masked configuration.
 
-- every state-changing form carries a per-session anti-CSRF token;
-- login is rate limited (5 failures → 5 min lockout), the session id is regenerated on login;
-- session cookie is `HttpOnly`, `SameSite=Strict`, `Secure` on HTTPS;
+- every POST, including login, carries a per-session anti-CSRF token that rotates after each successful state change;
+- login is throttled by IP through the rate limiter (`admin.login_limit` / `admin.login_window`) and by session (5 failures → 5 min lockout); the session id is regenerated on login;
+- session cookie is `HttpOnly`, `SameSite=Strict`, `Secure` on HTTPS, with strict session mode enabled;
 - the configuration dump masks passwords, tokens and keys before rendering;
-- an **IP allowlist** (`admin.allowed_ips`, **disabled by default**) can restrict the panel to known
+- optional TOTP 2FA (`admin.totp_secret`, RFC 6238, 30 s, 6 digits) is enforced when configured;
+- admin actions (login, logout, block, unblock) are written to the incident journal as `admin_*` records and shown on the dashboard;
+- the panel requires `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME` from the environment (no fallback to `root` or an empty password);
+- an **IP allowlist** (`admin.allowed_ips`, **disabled by default** and shown as a warning in the panel) can restrict the panel to known
   networks; an address outside the list gets `403` before the dashboard opens a database connection.
 
 ```php
@@ -385,7 +388,7 @@ Design decisions, alternatives and their consequences are recorded in [docs/adr.
 ## Testing
 
 ```bash
-composer test          # PHPUnit, 120 tests, no database needed
+composer test          # PHPUnit, 184 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
@@ -402,10 +405,10 @@ CI runs PHP 8.1 – 8.5, PHPUnit, PHPStan level max, the coding standard and a s
 
 1. Run in `monitor` mode for a few days.
 2. Read `php_shield_incidents` and tune `block_threshold` / disable noisy rules.
-3. Apply `migrations/schema.sql` and set `auto_migrate` to `false`.
+3. Apply `migrations/schema.sql` and set `auto_migrate` to `false` — `config/production.php` is a preset that also reads admin and proxy settings from the environment.
 4. Switch the rate limiter to Redis for concurrent traffic.
 5. Fill `trusted_proxies` if you are behind a reverse proxy — forwarded headers are honoured **only** from those addresses, and the chain is read right to left.
-6. Protect the admin dashboard; set a strong password hash.
+6. Protect the admin dashboard; set a strong password hash, fill `admin.allowed_ips`, consider `admin.totp_secret`, and provide database credentials only through `DB_*` environment variables.
 7. Schedule `cleanup()` (retention) and `DatabaseRateLimiter::prune()`.
 8. Enable `ip_reputation` with AbuseIPDB.com, keep AbuseIPDB.ru as the fallback.
 9. Add `SecurityHeaders::send()` early in the request.

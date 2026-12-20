@@ -2,15 +2,17 @@
 /**
  * PHP-Shield Admin Interface
  *
- * Every state changing POST is protected by a per-session anti-CSRF token.
- * Protect this endpoint further at the web-server level (IP allowlist, VPN,
- * HTTP authentication): the login form is only as strong as its password.
+ * Every POST, including login, is protected by a per-session anti-CSRF token
+ * that rotates after each successful state change. Protect this endpoint
+ * further at the web-server level (IP allowlist, VPN, HTTP authentication):
+ * the login form is only as strong as its password.
  */
 
 declare(strict_types=1);
 
 use Deynekin\PhpShield\Admin\AdminAccess;
 use Deynekin\PhpShield\Admin\AdminDashboard;
+use Deynekin\PhpShield\RateLimiting\DatabaseRateLimiter;
 use Deynekin\PhpShield\Storage\MysqlBlockStore;
 use Deynekin\PhpShield\Support\SecurityHeaders;
 
@@ -33,6 +35,8 @@ if (!is_array($config)) {
     $config = [];
 }
 
+$autoMigrate = filter_var($config['auto_migrate'] ?? false, FILTER_VALIDATE_BOOLEAN);
+
 // IP allowlist (admin.allowed_ips). Empty list = disabled. Checked before the
 // database is touched, so a stranger cannot even open a connection.
 $access = new AdminAccess($config);
@@ -53,23 +57,32 @@ $dbUser = getenv('DB_USER');
 $dbPass = getenv('DB_PASS');
 $dbName = getenv('DB_NAME');
 
+if (!is_string($dbHost) || $dbHost === ''
+    || !is_string($dbUser) || $dbUser === ''
+    || !is_string($dbPass) || $dbPass === ''
+    || !is_string($dbName) || $dbName === ''
+) {
+    http_response_code(500);
+    exit('The admin dashboard requires DB_HOST, DB_USER, DB_PASS and DB_NAME environment variables.');
+}
+
 try {
-    $mysqli = new mysqli(
-        is_string($dbHost) && $dbHost !== '' ? $dbHost : '127.0.0.1',
-        is_string($dbUser) && $dbUser !== '' ? $dbUser : 'root',
-        is_string($dbPass) ? $dbPass : '',
-        is_string($dbName) && $dbName !== '' ? $dbName : 'php_shield'
-    );
+    $mysqli = new mysqli($dbHost, $dbUser, $dbPass, $dbName);
 } catch (mysqli_sql_exception $exception) {
     error_log('PHP-Shield admin: database connection failed: ' . $exception->getMessage());
     http_response_code(500);
     exit('Database connection failed.');
 }
 
-$dashboard = new AdminDashboard(new MysqlBlockStore($mysqli), $config);
+$store = new MysqlBlockStore($mysqli, $autoMigrate);
+$limiter = new DatabaseRateLimiter($mysqli, $autoMigrate);
+$clientIp = $access->clientIp($_SERVER);
+$dashboard = new AdminDashboard($store, $config, null, $limiter, $clientIp);
 
 $path = parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
-$self = is_string($path) && $path !== '' ? $path : './';
+$self = is_string($path) && $path !== '' && str_starts_with($path, '/') && preg_match('/[\r\n\0]/', $path) !== 1
+    ? $path
+    : './';
 
 $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
 $action = isset($_POST['action']) && is_string($_POST['action']) ? $_POST['action'] : '';
@@ -88,24 +101,35 @@ $messageCode = isset($_GET['msg']) && is_string($_GET['msg']) ? $_GET['msg'] : '
 $notice = $messages[$messageCode] ?? '';
 
 if ($method === 'POST' && $action !== '') {
-    if ($action === 'login') {
+    if (!$dashboard->validateCsrfToken($token)) {
+        http_response_code(400);
+        $error = 'Invalid or expired form token. Reload the page and try again.';
+    } elseif ($action === 'login') {
         $username = isset($_POST['username']) && is_string($_POST['username']) ? $_POST['username'] : '';
         $password = isset($_POST['password']) && is_string($_POST['password']) ? $_POST['password'] : '';
+        $totpCode = isset($_POST['totp_code']) && is_string($_POST['totp_code']) ? $_POST['totp_code'] : null;
         $lockout = $dashboard->getLockoutRemaining();
 
         if ($lockout > 0) {
             http_response_code(429);
             $error = "Too many failed attempts. Try again in {$lockout} seconds.";
-        } elseif ($dashboard->authenticate($username, $password)) {
+        } elseif ($dashboard->authenticate($username, $password, $totpCode)) {
             header('Location: ' . $self, true, 303);
             exit;
         } else {
-            http_response_code(401);
-            $error = 'Invalid credentials.';
+            $lastError = $dashboard->getLastAuthError();
+
+            if ($lastError === 'rate_limited' || $lastError === 'locked') {
+                http_response_code(429);
+                $error = 'Too many login attempts. Try again later.';
+            } elseif ($lastError === 'disabled') {
+                http_response_code(403);
+                $error = 'Login is disabled by configuration.';
+            } else {
+                http_response_code(401);
+                $error = 'Invalid credentials.';
+            }
         }
-    } elseif (!$dashboard->validateCsrfToken($token)) {
-        http_response_code(400);
-        $error = 'Invalid or expired form token. Reload the page and try again.';
     } elseif ($action === 'logout') {
         $dashboard->logout();
         header('Location: ' . $self, true, 303);
@@ -122,6 +146,10 @@ if ($method === 'POST' && $action !== '') {
             $done = $dashboard->blockIp($ip, $reason, $duration, $type);
         }
 
+        if ($done) {
+            $dashboard->rotateCsrfToken();
+        }
+
         $result = $done ? ($action === 'block' ? 'blocked' : 'unblocked') : 'invalid-ip';
         header('Location: ' . $self . '?msg=' . $result, true, 303);
         exit;
@@ -131,6 +159,9 @@ if ($method === 'POST' && $action !== '') {
 $authenticated = $dashboard->isAuthenticated();
 $stats = $authenticated ? $dashboard->getStats() : [];
 $blocks = $authenticated ? $dashboard->getActiveBlocks() : [];
+$auditLog = $authenticated ? $dashboard->recentAuditLog(20) : [];
+$totpEnabled = $dashboard->isTotpEnabled();
+$allowlistEnabled = $access->isEnabled();
 $csrf = $dashboard->csrfToken();
 
 $esc = static function (string $value): string {
@@ -179,6 +210,11 @@ $esc = static function (string $value): string {
     <?php if ($notice !== ''): ?>
         <div class="alert alert-notice"><?= $esc($notice) ?></div>
     <?php endif; ?>
+    <?php if (!$allowlistEnabled): ?>
+        <div class="alert alert-error">
+            The admin IP allowlist is disabled. Set <code>admin.allowed_ips</code> to restrict this panel to known networks.
+        </div>
+    <?php endif; ?>
 
     <?php if (!$authenticated): ?>
         <h2>Login</h2>
@@ -187,6 +223,10 @@ $esc = static function (string $value): string {
             <input type="hidden" name="csrf_token" value="<?= $esc($csrf) ?>">
             <input type="text" name="username" placeholder="Username" required autofocus autocomplete="username">
             <input type="password" name="password" placeholder="Password" required autocomplete="current-password">
+            <?php if ($totpEnabled): ?>
+                <input type="text" name="totp_code" placeholder="Authenticator code" required inputmode="numeric"
+                       pattern="[0-9]{6}" autocomplete="one-time-code">
+            <?php endif; ?>
             <button class="btn btn-primary" type="submit">Login</button>
         </form>
         <p><small>Set <code>admin.password_hash</code> in config. Generate with:<br>
@@ -261,6 +301,38 @@ $esc = static function (string $value): string {
                                     <button class="btn btn-danger" type="submit">Unblock</button>
                                 </form>
                             </td>
+                        </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        <?php endif; ?>
+
+        <h2>Admin Audit Log</h2>
+        <?php if ($auditLog === []): ?>
+            <p>No admin actions recorded.</p>
+        <?php else: ?>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Time</th>
+                        <th>IP</th>
+                        <th>Event</th>
+                        <th>Description</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($auditLog as $entry): ?>
+                        <?php
+                        $entryType = $entry['incident_type'] ?? $entry['type'] ?? '';
+                        $entryIp = $entry['ip_address'] ?? $entry['ip'] ?? '';
+                        $entryTime = $entry['occurred_at'] ?? '';
+                        $entryDescription = $entry['description'] ?? '';
+                        ?>
+                        <tr>
+                            <td><?= $esc(is_string($entryTime) ? $entryTime : '') ?></td>
+                            <td><code><?= $esc(is_string($entryIp) ? $entryIp : '') ?></code></td>
+                            <td><?= $esc(is_string($entryType) ? $entryType : '') ?></td>
+                            <td><?= $esc(is_string($entryDescription) ? $entryDescription : '') ?></td>
                         </tr>
                     <?php endforeach; ?>
                 </tbody>

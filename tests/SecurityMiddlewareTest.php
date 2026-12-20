@@ -115,6 +115,31 @@ class SecurityMiddlewareTest extends TestCase
         $this->assertGreaterThan($middleware->severityRank('medium'), $middleware->severityRank('high'));
     }
 
+    public function testIncidentContextIsRedactedBeforeStorage(): void
+    {
+        $this->middleware()->recordIncident(
+            '203.0.113.5',
+            'test',
+            'desc',
+            SecurityMiddleware::SEVERITY_LOW,
+            ['password' => 'secret', 'nested' => ['token' => 'abc'], 'note' => 'ok']
+        );
+
+        $context = $this->store->incidents[0]['context'];
+
+        $this->assertSame('[REDACTED]', $context['password']);
+        $this->assertSame('[REDACTED]', $context['nested']['token']);
+        $this->assertSame('ok', $context['note']);
+    }
+
+    public function testZeroBlockDurationDoesNotCreateABlock(): void
+    {
+        $middleware = $this->middleware(['block_duration' => 0]);
+        $middleware->blockIp('203.0.113.5', 'should not block');
+
+        $this->assertArrayNotHasKey('203.0.113.5', $this->store->blocks);
+    }
+
     /**
      * @param array<string, mixed> $overrides
      */

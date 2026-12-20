@@ -155,6 +155,16 @@ check('backoff expires', in_array($ip, $queue->claim(5), true), true);
 $queue->complete($ip);
 check('completed address leaves the queue', $queue->size(), 0);
 
+// Queue cap ---------------------------------------------------------------
+$capped = new MysqlReputationQueue($mysqli, true, 2);
+$capped->push('203.0.113.81');
+$capped->push('203.0.113.82');
+$capped->push('203.0.113.83');
+check('queue respects max_queue', $capped->size(), 2);
+$capped->complete('203.0.113.81');
+$capped->complete('203.0.113.82');
+check('capped queue drained', $capped->size(), 0);
+
 // Cleanup ------------------------------------------------------------------
 $cleanup = $store->cleanup(30);
 check('cleanup returns counters', array_keys($cleanup), ['blocks', 'incidents', 'attempts']);
@@ -166,7 +176,7 @@ while (is_array($row = $result->fetch_array(MYSQLI_NUM))) {
 }
 
 check('all tables present', count(array_intersect(
-    ['php_shield_ip_blocks', 'php_shield_incidents', 'php_shield_failed_attempts', 'php_shield_rate_limit', 'php_shield_ip_reputation', 'php_shield_reputation_queue'],
+    ['php_shield_ip_blocks', 'php_shield_incidents', 'php_shield_failed_attempts', 'php_shield_rate_counters', 'php_shield_ip_reputation', 'php_shield_reputation_queue'],
     $tables
 )), 6);
 

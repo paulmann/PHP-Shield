@@ -160,18 +160,20 @@ class ShieldFactory
 
         $autoMigrate = $cfg->bool('auto_migrate', true);
 
+        $maxQueue = max(0, $cfg->nestedInt('ip_reputation.max_queue', 10000));
+
         $checker = new ReputationChecker(
             $providers,
             new MysqlReputationCache($mysqli, $autoMigrate),
             $cfg->nestedInt('ip_reputation.cache_ttl', 86400),
             $cfg->nestedInt('ip_reputation.circuit_breaker.failures', 5),
             $cfg->nestedInt('ip_reputation.circuit_breaker.cooldown', 120),
-            new MysqlReputationQueue($mysqli, $autoMigrate),
+            new MysqlReputationQueue($mysqli, $autoMigrate, $maxQueue),
             true
         );
 
         return new ReputationWorker(
-            new MysqlReputationQueue($mysqli, $autoMigrate),
+            new MysqlReputationQueue($mysqli, $autoMigrate, $maxQueue),
             $checker,
             $cfg->nestedInt('ip_reputation.queue_batch', 50),
             $cfg->nestedInt('ip_reputation.per_run', 100),
@@ -186,9 +188,11 @@ class ShieldFactory
 
     private static function reputationQueue(Config $cfg, ?\mysqli $mysqli): ReputationQueueInterface
     {
+        $maxQueue = max(0, $cfg->nestedInt('ip_reputation.max_queue', 10000));
+
         return $mysqli instanceof \mysqli
-            ? new MysqlReputationQueue($mysqli, $cfg->bool('auto_migrate', true))
-            : new ArrayReputationQueue();
+            ? new MysqlReputationQueue($mysqli, $cfg->bool('auto_migrate', true), $maxQueue)
+            : new ArrayReputationQueue($maxQueue);
     }
 
     /**

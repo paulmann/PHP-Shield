@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Deynekin\PhpShield\Ip;
 
+use Deynekin\PhpShield\Exception\ConfigurationException;
+
 /**
  * Safely resolves the client IP address.
  *
@@ -24,6 +26,19 @@ class IpResolver
     public function __construct(
         private readonly array $trustedProxies = []
     ) {
+        foreach ($trustedProxies as $range) {
+            if (!CidrMatcher::isValidRange($range)) {
+                throw new ConfigurationException(
+                    "Configuration key 'trusted_proxies' contains an invalid address or CIDR range: '{$range}'."
+                );
+            }
+
+            if (CidrMatcher::isWildcardRange($range)) {
+                throw new ConfigurationException(
+                    "Configuration key 'trusted_proxies' must not contain the catch-all range '{$range}'."
+                );
+            }
+        }
     }
 
     /**

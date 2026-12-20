@@ -363,6 +363,129 @@ class ShieldTest extends TestCase
         $this->assertCount(1, $transport->requests, 'only the worker talks to the API');
     }
 
+    public function testDetectsDoubleEncodedPayload(): void
+    {
+        $decision = $this->shield()->inspect(
+            ['q' => '%253Cscript%253Ealert(1)%253C%252Fscript%253E'],
+            ['REMOTE_ADDR' => '203.0.113.5']
+        );
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertContains('xss', $decision['findings']);
+    }
+
+    public function testDetectsHtmlEntityEncodedPayload(): void
+    {
+        $decision = $this->shield()->inspect(
+            ['q' => '&lt;script&gt;alert(1)&lt;/script&gt;'],
+            ['REMOTE_ADDR' => '203.0.113.5']
+        );
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertContains('xss', $decision['findings']);
+    }
+
+    public function testScansParameterNamesAsWellAsValues(): void
+    {
+        $decision = $this->shield()->inspect(
+            ['<script>alert(1)</script>' => 'value'],
+            ['REMOTE_ADDR' => '203.0.113.5']
+        );
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertContains('xss', $decision['findings']);
+    }
+
+    public function testScansExtraHeadersSuchAsReferer(): void
+    {
+        $decision = $this->shield()->inspect(
+            [],
+            [
+                'REMOTE_ADDR' => '203.0.113.5',
+                'HTTP_REFERER' => 'https://example.test/?q=<script>alert(1)</script>',
+            ]
+        );
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertContains('xss', $decision['findings']);
+    }
+
+    public function testScansRawJsonBody(): void
+    {
+        $decision = $this->shield()->inspect(
+            [],
+            ['REMOTE_ADDR' => '203.0.113.5'],
+            'api',
+            null,
+            '{"q":"<script>alert(1)</script>"}'
+        );
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertContains('xss', $decision['findings']);
+    }
+
+    public function testScansRawPlainBody(): void
+    {
+        $decision = $this->shield()->inspect(
+            [],
+            ['REMOTE_ADDR' => '203.0.113.5'],
+            'api',
+            null,
+            "id=1' UNION SELECT password FROM users--"
+        );
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertContains('sql_injection', $decision['findings']);
+    }
+
+    public function testChallengeModeUsesChallengeThreshold(): void
+    {
+        $decision = $this->shield(['mode' => 'challenge'])->inspect(
+            ['q' => "1' OR 1=1"],
+            ['REMOTE_ADDR' => '203.0.113.5']
+        );
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertSame('challenge_required', $decision['reason']);
+        $this->assertSame(30, $decision['score']);
+        $this->assertFalse($this->store->isBlocked('203.0.113.5'));
+    }
+
+    public function testMonitorModeThrottlesRepeatedIncidents(): void
+    {
+        $shield = $this->shield(['mode' => 'monitor']);
+
+        $shield->inspect(['q' => '<script>alert(1)</script>'], ['REMOTE_ADDR' => '203.0.113.5']);
+        $shield->inspect(['q' => '<script>alert(1)</script>'], ['REMOTE_ADDR' => '203.0.113.5']);
+
+        $this->assertCount(1, $this->store->incidents);
+    }
+
+    public function testMonitorModeThrottlesRateLimitIncidents(): void
+    {
+        $this->limiter->allow = false;
+        $shield = $this->shield(['mode' => 'monitor']);
+
+        $shield->inspect([], ['REMOTE_ADDR' => '203.0.113.5']);
+        $shield->inspect([], ['REMOTE_ADDR' => '203.0.113.5']);
+
+        $this->assertCount(1, $this->store->incidents);
+    }
+
+    public function testSensitiveFieldSnippetIsRedactedInIncidentContext(): void
+    {
+        $this->shield(['mode' => 'monitor'])->inspect(
+            ['cookie' => '<script>alert(1)</script>'],
+            ['REMOTE_ADDR' => '203.0.113.5']
+        );
+
+        $context = $this->store->incidents[0]['context'];
+        $threats = $context['threats'] ?? [];
+        $first = $threats[0] ?? [];
+
+        $this->assertSame('[REDACTED]', $first['snippet'] ?? null);
+    }
+
     private function reputationChecker(string $body): ReputationChecker
     {
         $transport = new \Deynekin\PhpShield\Tests\Support\FakeTransport();

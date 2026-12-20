@@ -27,8 +27,10 @@ In scope:
 - client IP spoofing through forwarded headers;
 - authenticated or unauthenticated access to the admin dashboard, CSRF, session handling;
 - injection in the storage layer or in the admin output;
+- admin authentication bypass, brute force, CSRF, session handling or audit-log gaps;
 - credential or payload leakage into logs, the dashboard or error output;
-- denial of service caused by the library itself on a normal request path.
+- denial of service caused by the library itself on a normal request path
+  (including unbounded journal, queue or rate-limiter growth).
 
 Out of scope:
 
@@ -43,4 +45,8 @@ Out of scope:
 - Trusted addresses are never blocked and never counted.
 - A single detection never produces a permanent ban.
 - Infrastructure failures (database, Redis, reputation API) never block a visitor; they are logged.
-- Secrets are never written to logs or rendered by the dashboard.
+- Secrets are never written to logs or rendered by the dashboard; incident context is redacted.
+- Admin login is throttled by IP and session, CSRF tokens rotate after state changes, admin actions
+  are journaled, and optional TOTP 2FA is enforced when configured.
+- The admin dashboard and worker read database credentials only from environment variables (never a
+  `root`/empty-password fallback).

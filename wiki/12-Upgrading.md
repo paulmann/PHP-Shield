@@ -1,4 +1,24 @@
-# Upgrading from SecurityMiddleware 1.x
+# Upgrading
+
+## Upgrading from 2.1 to 2.2
+
+2.2 is backwards compatible; no API breaks are required.
+
+1. Apply `../migrations/schema.sql`: the database limiter now uses `php_shield_rate_counters`
+   (fixed-window atomic counter). The 2.1 table `php_shield_rate_limit` is no longer written and can
+   be dropped after verifying the new table is in place. If `auto_migrate` is `true` the new table is
+   created automatically.
+2. `public/admin/index.php` now requires `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME` in the
+   environment — the `root`/empty-password fallback is gone.
+3. Optional: set `admin.allowed_ips`, `admin.totp_secret` and review `admin.login_limit` /
+   `admin.login_window`; see `../config/production.php` for a preset.
+4. Detection now scans parameter names, raw bodies/JSON (`scan_raw_body`), extra headers
+   (`scan_headers`) and decodes payloads up to three times; run in `monitor` for a day if your traffic
+   has unusual JSON or headers and tune `scan_headers` if needed.
+5. `trusted_proxies` now rejects invalid CIDRs and catch-all ranges (`0.0.0.0/0`, `::/0`) with
+   `ConfigurationException`; fix any such entries before deploying.
+
+## Upgrading from SecurityMiddleware 1.x
 
 2.0 is a deliberate break. The package name changed, the decision engine moved into its own class, and
 the state class lost the ability to detect. Everything below is mechanical except the last item.

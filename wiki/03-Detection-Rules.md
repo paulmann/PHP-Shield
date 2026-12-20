@@ -4,16 +4,18 @@
 
 | Rule | Category | Scores | What it catches |
 |---|---|---|---|
-| `sql_injection` | injection | 50 `UNION SELECT`, 80 `DROP TABLE`, 60 `SLEEP(`, 30 tautology | stacked queries, time-based probes, `' OR 1=1` |
-| `xss` | xss | 90 `<script>`, 70 `javascript:`, 60 event handler, 65 `eval(` | script injection, `onerror=`, `javascript:` URLs |
-| `command_injection` | injection | 85 `system(`, 75 `; cat`, 70 pipes to commands, 60 backticked command | shell metacharacters aimed at an exec call |
-| `path_traversal` | path | 95 `/etc/shadow`, 90 `/etc/passwd`, 60 repeated `../` | directory escape, sensitive file probes |
-| `file_inclusion` | inclusion | 85 `php://filter`, 80 remote include, 75 `php://input` | wrapper abuse, RFI |
-| `suspicious_header` | headers | 70 sqlmap/nikto/nmap, 60 masscan/zgrab | scanner User-Agents |
+| `sql_injection` | injection | 50 `UNION SELECT`, 80 `DROP TABLE`, 60 `SLEEP(`, 70 `WAITFOR`, 30 tautology, 25 obfuscation | stacked queries, time-based probes, `' OR 1=1`, `/**/` and `/*!50000*/` comments, `CHAR()`/`CONCAT()`/`0x`, `INFORMATION_SCHEMA`, `INTO OUTFILE` |
+| `xss` | xss | 90 `<script`, 80 dangerous attribute URI, 75 `data:text/html`, 60 event handler, 65 `eval(` | script injection, `on*=` handlers, `javascript:`/`data:` URIs, `srcdoc`, `document.cookie` |
+| `command_injection` | injection | 85 `system(`/shell pipe to shell, 75 separators/`powershell -c`, 70 `$()`/paths, 60 backticked command | shell metacharacters, newlines, `$()`, `${IFS}`, pipes, Windows shells |
+| `path_traversal` | path | 95 `/etc/shadow`, 90 `/etc/passwd`, 70 `../etc`/encoded, 60 repeated `../` | directory escape, sensitive file probes, `....//`, encoded traversals, `.htaccess` |
+| `file_inclusion` | inclusion | 90 `expect://`, 85 `php://filter`/`phar://`, 80 remote include, 75 `php://input`/`zip://`, 70 other wrappers | wrapper abuse, RFI, `data://`, `glob://`, `file://` |
+| `suspicious_header` | headers | 70 sqlmap/nikto/nmap/nuclei/ffuf, 60 masscan/zgrab/gobuster/wpscan | scanner User-Agents |
 
-Values are tested four ways: as received, URL-decoded, after `stripslashes`, and with NUL bytes
-removed. `REQUEST_URI` is scanned as well, so a payload that the router never passes to the
-application is still seen.
+Values are tested as received and after up to three decoding passes (URL decoding, `stripslashes`,
+HTML entities and NUL stripping), so `%253Cscript%253E` and `&lt;script&gt;` are caught too. Parameter
+names, the raw `REQUEST_URI`, the raw body/JSON (up to `max_body_scan_bytes`) and the headers listed
+in `scan_headers` are scanned as well, so a payload in `Referer`, `Cookie` or a JSON API body is still
+seen. One finding per rule and field is recorded, so a twice-encoded payload cannot inflate its score.
 
 ## Scoring model
 
@@ -23,7 +25,7 @@ application is still seen.
 - the sum is compared with `block_threshold` (50 by default) in `block` mode, and with
   `challenge_threshold` (30) in `challenge` mode;
 - anything at or above `suspicious_threshold` (20) is journaled once per 10 minutes and never
-  blocked on its own.
+  blocked on its own; repeated monitor/flag findings are throttled by `incident_throttle_seconds`.
 
 A single rule that matches once rarely crosses the threshold. That is deliberate: blocking is a sum
 of evidence, not a single regex hit.

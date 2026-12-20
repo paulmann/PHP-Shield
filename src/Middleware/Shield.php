@@ -32,6 +32,28 @@ final class Shield
 {
     private const REQUEST_URI_FIELD = '__request_uri';
 
+    private const RAW_BODY_FIELD = '__raw_body';
+
+    private const JSON_BODY_FIELD = '__json_body';
+
+    private const DEFAULT_SCAN_HEADERS = [
+        'HTTP_REFERER',
+        'HTTP_ORIGIN',
+        'HTTP_COOKIE',
+        'HTTP_X_FORWARDED_FOR',
+        'HTTP_X_REAL_IP',
+    ];
+
+    private const HEADER_FIELD_LABELS = [
+        'HTTP_REFERER' => 'Referer',
+        'HTTP_ORIGIN' => 'Origin',
+        'HTTP_COOKIE' => 'Cookie',
+        'HTTP_X_FORWARDED_FOR' => 'X-Forwarded-For',
+        'HTTP_X_REAL_IP' => 'X-Real-IP',
+        'CONTENT_TYPE' => 'Content-Type',
+        'CONTENT_LENGTH' => 'Content-Length',
+    ];
+
     /**
      * @var list<RuleInterface>
      */
@@ -64,7 +86,8 @@ final class Shield
         array $requestData,
         array $server,
         string $endpoint = 'general',
-        ?int $userId = null
+        ?int $userId = null,
+        ?string $rawBody = null
     ): array {
         if (!$this->config->bool('enabled', true)) {
             return self::allow();
@@ -101,7 +124,8 @@ final class Shield
         }
 
         if ($this->config->bool('enable_content_scanning', true)) {
-            $threats = $this->scanData($this->scanPayload($requestData, $server));
+            $scanData = $this->appendRawBody($this->scanPayload($requestData, $server), $rawBody);
+            $threats = $this->scanData($scanData);
             $decision = $this->judgeThreats($threats, $ip, $mode, $userId, $requestData);
 
             if ($decision !== null) {
@@ -130,17 +154,18 @@ final class Shield
         array $requestData,
         array $server,
         string $endpoint = 'general',
-        ?int $userId = null
+        ?int $userId = null,
+        ?string $rawBody = null
     ): bool {
-        return $this->inspect($requestData, $server, $endpoint, $userId)['blocked'] === false;
+        return $this->inspect($requestData, $server, $endpoint, $userId, $rawBody)['blocked'] === false;
     }
 
     /**
      * Scan request data and return every matched threat.
      *
-     * Values are tested as received and after URL decoding: percent-encoded
-     * payloads (%3Cscript%3E) are the normal wire format of an attack even
-     * though PHP hands us a decoded array.
+     * Values are tested as received and after decoding: percent-encoded
+     * payloads (%3Cscript%3E), HTML entities and NUL bytes are the normal wire
+     * format of an attack even though PHP hands us a decoded array.
      *
      * @param array<string, mixed> $data
      * @return list<array<string, mixed>>
@@ -229,14 +254,16 @@ final class Shield
                 continue;
             }
 
-            $this->middleware->recordIncident(
-                $ip,
-                'rate_limit',
-                "Rate limit '{$name}' exceeded",
-                SecurityMiddleware::SEVERITY_MEDIUM,
-                ['endpoint' => $endpoint],
-                $userId
-            );
+            if ($mode !== 'monitor' || $this->canJournal($ip)) {
+                $this->middleware->recordIncident(
+                    $ip,
+                    'rate_limit',
+                    "Rate limit '{$name}' exceeded",
+                    SecurityMiddleware::SEVERITY_MEDIUM,
+                    ['endpoint' => $endpoint],
+                    $userId
+                );
+            }
 
             if ($mode === 'monitor') {
                 return null;
@@ -277,14 +304,16 @@ final class Shield
         if ($score >= $blockScore) {
             $severity = $score >= 90 ? SecurityMiddleware::SEVERITY_CRITICAL : SecurityMiddleware::SEVERITY_HIGH;
 
-            $this->middleware->recordIncident(
-                $ip,
-                'ip_reputation',
-                "Abuse confidence score {$score} from {$reputation->provider}",
-                $severity,
-                $reputation->toArray(),
-                $userId
-            );
+            if ($mode !== 'monitor' || $this->canJournal($ip)) {
+                $this->middleware->recordIncident(
+                    $ip,
+                    'ip_reputation',
+                    "Abuse confidence score {$score} from {$reputation->provider}",
+                    $severity,
+                    $reputation->toArray(),
+                    $userId
+                );
+            }
 
             if ($mode === 'monitor') {
                 return null;
@@ -301,7 +330,7 @@ final class Shield
             );
         }
 
-        if ($score >= $flagScore && $this->middleware->recentIncidentCount($ip, 600) === 0) {
+        if ($score >= $flagScore && $this->canJournal($ip)) {
             $this->middleware->recordIncident(
                 $ip,
                 'ip_reputation_flag',
@@ -348,17 +377,24 @@ final class Shield
         };
 
         $blockThreshold = $this->config->nonNegativeInt('block_threshold', 50);
-        $context = ['threats' => $threats, 'payload' => PayloadRedactor::redact($requestData), 'score' => $score];
+        $challengeThreshold = $this->config->nonNegativeInt('challenge_threshold', 30);
+        $context = [
+            'threats' => $this->sanitizeThreats($threats),
+            'payload' => PayloadRedactor::redact($requestData),
+            'score' => $score,
+        ];
 
         if ($score >= $blockThreshold) {
-            $this->middleware->recordIncident(
-                $ip,
-                'threat_detected',
-                'Threats: ' . implode(', ', $findings),
-                $severity,
-                $context,
-                $userId
-            );
+            if ($mode !== 'monitor' || $this->canJournal($ip)) {
+                $this->middleware->recordIncident(
+                    $ip,
+                    'threat_detected',
+                    'Threats: ' . implode(', ', $findings),
+                    $severity,
+                    $context,
+                    $userId
+                );
+            }
 
             // monitor: the finding is journaled so the operator can tune the
             // thresholds, but the request is never refused.
@@ -375,11 +411,24 @@ final class Shield
             return self::deny(403, 'threat_detected', 'The request matches a security rule.', $score, $findings);
         }
 
+        if ($mode === 'challenge' && $score >= $challengeThreshold) {
+            if ($this->canJournal($ip)) {
+                $this->middleware->recordIncident(
+                    $ip,
+                    'threat_detected',
+                    'Threats: ' . implode(', ', $findings),
+                    $severity,
+                    $context,
+                    $userId
+                );
+            }
+
+            return self::deny(403, 'challenge_required', 'Additional verification is required.', $score, $findings);
+        }
+
         // Suspicious but below the threshold: journal once per address per
-        // 10 minutes so a noisy visitor cannot flood the journal.
-        if ($score >= $this->config->nonNegativeInt('suspicious_threshold', 20)
-            && $this->middleware->recentIncidentCount($ip, 600) === 0
-        ) {
+        // window so a noisy visitor cannot flood the journal.
+        if ($score >= $this->config->nonNegativeInt('suspicious_threshold', 20) && $this->canJournal($ip)) {
             $this->middleware->recordIncident(
                 $ip,
                 'threat_suspicious',
@@ -401,42 +450,64 @@ final class Shield
     {
         $userAgent = $server['HTTP_USER_AGENT'] ?? '';
 
-        if (!is_string($userAgent) || $userAgent === '') {
+        if (is_string($userAgent) && $userAgent !== '') {
+            foreach ($this->rules as $rule) {
+                if ($rule->getCategory() !== 'headers' || !$rule->isEnabled()) {
+                    continue;
+                }
+
+                $result = $rule->check($userAgent, 'User-Agent');
+
+                if (!$result['matched']) {
+                    continue;
+                }
+
+                $description = is_string($result['description'] ?? null) ? $result['description'] : 'Suspicious User-Agent';
+
+                if ($mode !== 'monitor' || $this->canJournal($ip)) {
+                    $this->middleware->recordIncident(
+                        $ip,
+                        'suspicious_ua',
+                        $description,
+                        SecurityMiddleware::SEVERITY_MEDIUM,
+                        ['ua' => mb_substr($userAgent, 0, 120)],
+                        $userId
+                    );
+                }
+
+                if ($mode === 'monitor') {
+                    return null;
+                }
+
+                $this->middleware->blockIp($ip, 'Suspicious User-Agent', SecurityMiddleware::SEVERITY_MEDIUM);
+
+                return self::deny(403, 'suspicious_user_agent', 'The client signature is not allowed.', 0, ['suspicious_header']);
+            }
+        }
+
+        $extraHeaders = $this->config->stringList('scan_headers', self::DEFAULT_SCAN_HEADERS);
+        $scanValues = [];
+
+        foreach ($extraHeaders as $serverKey) {
+            if ($serverKey === 'HTTP_USER_AGENT') {
+                continue;
+            }
+
+            $value = $server[$serverKey] ?? null;
+
+            if (!is_string($value) || $value === '') {
+                continue;
+            }
+
+            $label = self::HEADER_FIELD_LABELS[$serverKey] ?? $serverKey;
+            $scanValues[$label] = mb_substr($value, 0, 8192);
+        }
+
+        if ($scanValues === []) {
             return null;
         }
 
-        foreach ($this->rules as $rule) {
-            if ($rule->getCategory() !== 'headers' || !$rule->isEnabled()) {
-                continue;
-            }
-
-            $result = $rule->check($userAgent, 'User-Agent');
-
-            if (!$result['matched']) {
-                continue;
-            }
-
-            $description = is_string($result['description'] ?? null) ? $result['description'] : 'Suspicious User-Agent';
-
-            $this->middleware->recordIncident(
-                $ip,
-                'suspicious_ua',
-                $description,
-                SecurityMiddleware::SEVERITY_MEDIUM,
-                ['ua' => mb_substr($userAgent, 0, 120)],
-                $userId
-            );
-
-            if ($mode === 'monitor') {
-                return null;
-            }
-
-            $this->middleware->blockIp($ip, 'Suspicious User-Agent', SecurityMiddleware::SEVERITY_MEDIUM);
-
-            return self::deny(403, 'suspicious_user_agent', 'The client signature is not allowed.', 0, ['suspicious_header']);
-        }
-
-        return null;
+        return $this->judgeThreats($this->scanData($scanValues), $ip, $mode, $userId, $scanValues);
     }
 
     /**
@@ -451,32 +522,48 @@ final class Shield
         foreach ($data as $key => $value) {
             $fieldName = $prefix !== '' ? $prefix . '.' . (string) $key : (string) $key;
 
+            // Parameters themselves can carry the payload, not only their values.
+            $threats = array_merge($threats, $this->scanValue((string) $key, $fieldName, $seen));
+
             if (is_array($value)) {
                 $threats = array_merge($threats, $this->scan($value, $fieldName, $seen));
 
                 continue;
             }
 
-            foreach ($this->candidateStrings($value) as $candidate) {
-                foreach ($this->rules as $rule) {
-                    if (!$rule->isEnabled()) {
-                        continue;
-                    }
+            $threats = array_merge($threats, $this->scanValue($value, $fieldName, $seen));
+        }
 
-                    // One finding per rule and field: the same payload encoded
-                    // twice must not inflate the score.
-                    $dedupeKey = $rule->getName() . '|' . $fieldName;
+        return $threats;
+    }
 
-                    if (isset($seen[$dedupeKey])) {
-                        continue;
-                    }
+    /**
+     * @param array<string, true> $seen
+     * @return list<array<string, mixed>>
+     */
+    private function scanValue(mixed $value, string $fieldName, array &$seen): array
+    {
+        $threats = [];
 
-                    $result = $rule->check($candidate, $fieldName);
+        foreach ($this->candidateStrings($value) as $candidate) {
+            foreach ($this->rules as $rule) {
+                if (!$rule->isEnabled()) {
+                    continue;
+                }
 
-                    if ($result['matched']) {
-                        $seen[$dedupeKey] = true;
-                        $threats[] = $result;
-                    }
+                // One finding per rule and field: the same payload encoded
+                // twice must not inflate the score.
+                $dedupeKey = $rule->getName() . '|' . $fieldName;
+
+                if (isset($seen[$dedupeKey])) {
+                    continue;
+                }
+
+                $result = $rule->check($candidate, $fieldName);
+
+                if ($result['matched']) {
+                    $seen[$dedupeKey] = true;
+                    $threats[] = $result;
                 }
             }
         }
@@ -497,19 +584,34 @@ final class Shield
             return [];
         }
 
+        /** @var list<string> $candidates */
         $candidates = [$value];
+        /** @var list<string> $queue */
+        $queue = [$value];
+        $steps = 0;
 
-        foreach ([urldecode($value), stripslashes($value)] as $variant) {
-            if ($variant !== $value && !in_array($variant, $candidates, true)) {
-                $candidates[] = $variant;
+        while ($queue !== [] && $steps < 24) {
+            $current = array_shift($queue);
+            $steps++;
+
+            if (!is_string($current)) {
+                continue;
             }
-        }
 
-        if (str_contains($value, "\0")) {
-            $stripped = str_replace("\0", '', $value);
+            $variants = [
+                urldecode($current),
+                stripslashes($current),
+                html_entity_decode($current, ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+                str_replace("\0", '', $current),
+            ];
 
-            if (!in_array($stripped, $candidates, true)) {
-                $candidates[] = $stripped;
+            foreach ($variants as $variant) {
+                if ($variant === '' || in_array($variant, $candidates, true)) {
+                    continue;
+                }
+
+                $candidates[] = $variant;
+                $queue[] = $variant;
             }
         }
 
@@ -534,6 +636,86 @@ final class Shield
         }
 
         return $requestData;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    private function appendRawBody(array $data, ?string $rawBody): array
+    {
+        if (!$this->config->bool('scan_raw_body', true)) {
+            return $data;
+        }
+
+        $body = $rawBody;
+
+        if ($body === null && PHP_SAPI !== 'cli') {
+            $body = $this->readRequestBody();
+        }
+
+        if (!is_string($body) || $body === '') {
+            return $data;
+        }
+
+        $maxBytes = max(1, $this->config->nonNegativeInt('max_body_scan_bytes', 65536));
+
+        if (strlen($body) > $maxBytes) {
+            $body = substr($body, 0, $maxBytes);
+        }
+
+        $data[self::RAW_BODY_FIELD] = $body;
+
+        $trimmed = ltrim($body);
+
+        if ($trimmed !== '' && ($trimmed[0] === '{' || $trimmed[0] === '[')) {
+            $decoded = json_decode($trimmed, true, 32);
+
+            if (is_array($decoded)) {
+                $data[self::JSON_BODY_FIELD] = $decoded;
+            }
+        }
+
+        return $data;
+    }
+
+    private function readRequestBody(): ?string
+    {
+        $stream = @fopen('php://input', 'rb');
+
+        if (!is_resource($stream)) {
+            return null;
+        }
+
+        $maxBytes = max(1, $this->config->nonNegativeInt('max_body_scan_bytes', 65536));
+        $body = @stream_get_contents($stream, $maxBytes + 1);
+        fclose($stream);
+
+        return is_string($body) ? $body : null;
+    }
+
+    private function canJournal(string $ip): bool
+    {
+        $window = max(1, $this->config->nonNegativeInt('incident_throttle_seconds', 600));
+
+        return $this->middleware->recentIncidentCount($ip, $window) === 0;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $threats
+     * @return list<array<string, mixed>>
+     */
+    private function sanitizeThreats(array $threats): array
+    {
+        foreach ($threats as $index => $threat) {
+            $field = $threat['field'] ?? null;
+
+            if (is_string($field) && PayloadRedactor::isSensitiveKey($field) && isset($threat['snippet'])) {
+                $threats[$index]['snippet'] = '[REDACTED]';
+            }
+        }
+
+        return $threats;
     }
 
     private function score(string $path, int $default): int

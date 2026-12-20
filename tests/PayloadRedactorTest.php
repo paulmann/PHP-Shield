@@ -75,4 +75,58 @@ class PayloadRedactorTest extends TestCase
 
         $this->assertSame(['a', 'b'], $result['items']);
     }
+
+    public function testRedactsAdditionalSensitiveKeyShapes(): void
+    {
+        $result = PayloadRedactor::redact([
+            'userPass' => 'a',
+            'access_key' => 'b',
+            'client_secret' => 'c',
+            'otp' => '123456',
+            'totp_secret' => 'd',
+            'private_key' => 'e',
+            'bypass' => 'keep',
+            'author' => 'keep',
+        ]);
+
+        $this->assertSame('[REDACTED]', $result['userPass']);
+        $this->assertSame('[REDACTED]', $result['access_key']);
+        $this->assertSame('[REDACTED]', $result['client_secret']);
+        $this->assertSame('[REDACTED]', $result['otp']);
+        $this->assertSame('[REDACTED]', $result['totp_secret']);
+        $this->assertSame('[REDACTED]', $result['private_key']);
+        $this->assertSame('keep', $result['bypass']);
+        $this->assertSame('keep', $result['author']);
+    }
+
+    public function testCapsArrayItems(): void
+    {
+        $input = [];
+
+        for ($i = 0; $i < 150; $i++) {
+            $input['k' . $i] = 'v';
+        }
+
+        $result = PayloadRedactor::redact($input);
+
+        $this->assertArrayHasKey('_truncated', $result);
+        $this->assertSame('[ITEM_LIMIT_REACHED]', $result['_truncated']);
+        $this->assertCount(101, $result);
+    }
+
+    public function testTruncationIsIdempotent(): void
+    {
+        $once = PayloadRedactor::redact(['body' => str_repeat('a', 300)]);
+        $twice = PayloadRedactor::redact($once);
+
+        $this->assertSame($once['body'], $twice['body']);
+    }
+
+    public function testPublicSensitivityCheck(): void
+    {
+        $this->assertTrue(PayloadRedactor::isSensitiveKey('admin.password_hash'));
+        $this->assertTrue(PayloadRedactor::isSensitiveKey('Cookie'));
+        $this->assertTrue(PayloadRedactor::isSensitiveKey('X-Api-Key'));
+        $this->assertFalse(PayloadRedactor::isSensitiveKey('comment'));
+    }
 }

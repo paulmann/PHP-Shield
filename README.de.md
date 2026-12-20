@@ -9,7 +9,7 @@
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
 [![PHP Version](https://img.shields.io/badge/php-8.1--8.5-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-120-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-184-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
@@ -239,14 +239,14 @@ Verhalten, das in der Produktion zählt:
 
 | Regel | Kategorie | Score | Hinweise |
 |---|---|---|---|
-| `sql_injection` | injection | 25–80 | `UNION SELECT`, gestapelte Abfragen, `SLEEP`, Tautologien |
-| `xss` | xss | 40–90 | script-/iframe-/object-Tags, Event-Handler, `javascript:` |
-| `command_injection` | injection | 60–85 | die `system()`-Familie, Pipes auf Befehle, Backticks in Befehlen |
-| `path_traversal` | path | 60–95 | wiederholte `../`, `/etc/passwd`, `.ssh`, `/proc/self` |
-| `file_inclusion` | inclusion | 60–85 | Remote-Includes, `php://`-Wrapper |
-| `suspicious_header` | headers | 60–70 | Scanner-User-Agents (sqlmap, nikto, nmap, …) |
+| `sql_injection` | injection | 25–80 | `UNION SELECT`, gestapelte Abfragen, `SLEEP`, `WAITFOR`, Tautologien, Kommentar-/`CHAR()`-/`CONCAT()`-Verschleierung |
+| `xss` | xss | 40–90 | script-/iframe-/object-Tags, `on*`-Handler, `javascript:`-/`data:`-URIs, `srcdoc` |
+| `command_injection` | injection | 60–85 | die `system()`-Familie, Trennzeichen/Zeilenumbrüche, `$()`, `${IFS}`, Pipes, Backticks, Windows-Shells |
+| `path_traversal` | path | 60–95 | wiederholte `../`, `/etc/passwd`, `.ssh`, `/proc/self`, kodierte Traversals, `.htaccess` |
+| `file_inclusion` | inclusion | 60–90 | Remote-Includes, `php://`-, `data://`-, `expect://`-, `phar://`-, `zip://`-Wrapper |
+| `suspicious_header` | headers | 60–70 | Scanner-User-Agents (sqlmap, nikto, nmap, nuclei, ffuf, …) |
 
-Werte werden sowohl im Rohzustand als auch nach der URL-Dekodierung geprüft, zusätzlich die rohe `REQUEST_URI`, sodass `%3Cscript%3E` erkannt wird. Pro Regel und Feld wird nur ein Fund erfasst, damit ein doppelt kodierter Payload seinen Score nicht aufblähen kann.
+Werte werden im Rohzustand und nach bis zu drei Dekodierdurchläufen (URL-Dekodierung, `stripslashes`, HTML-Entities, NUL-Entfernung) geprüft, zusätzlich Parameternamen, die rohe `REQUEST_URI`, der rohe Body/JSON (bis `max_body_scan_bytes`) und die in `scan_headers` gelisteten Header. Pro Regel und Feld wird nur ein Fund erfasst, damit ein doppelt kodierter Payload seinen Score nicht aufblähen kann.
 
 ### Eigene Regeln
 
@@ -291,7 +291,7 @@ Die Ratenbegrenzung hat ihr eigenes kurzes Zeitfenster (`rate_limit_block_durati
 
 | Backend | Zählweise | Einsatzfall |
 |---|---|---|
-| `DatabaseRateLimiter` | zwei Anweisungen (count, insert) auf `php_shield_rate_limit` | geringer und mittlerer Datenverkehr; rufen Sie `prune()` regelmäßig auf |
+| `DatabaseRateLimiter` | ein atomarer Zähler mit festem Fenster auf `php_shield_rate_counters` (eine Zeile pro Schlüssel und Fenster) | geringer und mittlerer Datenverkehr; rufen Sie `prune()` regelmäßig auf |
 | `RedisRateLimiter` | atomares `INCR` + `EXPIRE` | gleichzeitiger Datenverkehr; schlägt bei Ausfall offen fehl (fail open) und protokolliert, wenn Redis nicht erreichbar ist |
 
 Die Standardlimits liegen bei 60/Minute, 1 000/Stunde und 10 000/Tag pro Adresse und Endpunkt. Beide Backends implementieren `RateLimiterInterface`, sodass sich ein vorhandener Limiter einbinden lässt.
@@ -319,16 +319,20 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 Wenn ein Zähler für Fehlversuche `max_failed_attempts` (25) erreicht, wird die nächste Anfrage von dieser Adresse einmalig gesperrt und der Zähler zurückgesetzt.
 
-Tabellen: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_limit`, `php_shield_ip_reputation`. Alle Ablaufzeiten werden von der Datenbank berechnet (`NOW()`, `DATE_ADD`), sodass eine Zeitzonendifferenz zwischen PHP und MySQL eine frische Sperre nicht ablaufen lässt.
+Tabellen: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. Alle Ablaufzeiten werden von der Datenbank berechnet (`NOW()`, `DATE_ADD`), sodass eine Zeitzonendifferenz zwischen PHP und MySQL eine frische Sperre nicht ablaufen lässt.
 
 ## Admin-Dashboard
 
 `public/admin/index.php` — Statistiken, aktive Sperren, manuelles Sperren und Entsperren, maskierte Konfiguration.
 
-- jedes zustandsändernde Formular trägt ein sitzungsgebundenes Anti-CSRF-Token;
-- die Anmeldung ist ratenbegrenzt (5 Fehlversuche → 5 Min. Sperre), die Session-ID wird bei der Anmeldung neu erzeugt;
-- das Session-Cookie ist `HttpOnly`, `SameSite=Strict`, bei HTTPS zusätzlich `Secure`;
-- der Konfigurationsdump maskiert Passwörter, Tokens und Schlüssel, bevor er ausgegeben wird.
+- jedes POST, einschließlich der Anmeldung, trägt ein sitzungsgebundenes Anti-CSRF-Token, das nach jeder erfolgreichen Zustandsänderung rotiert wird;
+- die Anmeldung ist per IP über den Rate-Limiter (`admin.login_limit` / `admin.login_window`) und per Sitzung begrenzt (5 Fehlversuche → 5 Min. Sperre); die Session-ID wird bei der Anmeldung neu erzeugt;
+- das Session-Cookie ist `HttpOnly`, `SameSite=Strict`, bei HTTPS zusätzlich `Secure`, und der strenge Sitzungsmodus ist aktiv;
+- der Konfigurationsdump maskiert Passwörter, Tokens und Schlüssel, bevor er ausgegeben wird;
+- optionale TOTP-2FA (`admin.totp_secret`, RFC 6238, 30 s, 6 Stellen) wird erzwungen, wenn sie konfiguriert ist;
+- Admin-Aktionen (Login, Logout, Sperren, Entsperren) werden als `admin_*`-Einträge im Incident-Journal protokolliert und im Dashboard angezeigt;
+- das Panel verlangt `DB_HOST`, `DB_USER`, `DB_PASS` und `DB_NAME` aus der Umgebung (kein Rückfall auf `root` oder ein leeres Passwort);
+- eine **IP-Allowlist** (`admin.allowed_ips`, **standardmäßig deaktiviert** und im Panel als Warnung sichtbar) kann das Panel auf bekannte Netze beschränken; eine Adresse außerhalb der Liste erhält `403`, bevor das Dashboard eine Datenbankverbindung öffnet.
 
 Erzeugen Sie einen Hash und schützen Sie den Endpunkt zusätzlich auf Webserver-Ebene:
 
@@ -371,7 +375,7 @@ Designentscheidungen, verworfene Alternativen und ihre Konsequenzen sind in [doc
 ## Tests
 
 ```bash
-composer test          # PHPUnit, 120 tests, no database needed
+composer test          # PHPUnit, 184 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
@@ -388,10 +392,10 @@ Die CI führt PHP 8.1 – 8.5, PHPUnit, PHPStan auf Stufe max, den Coding Standa
 
 1. Lassen Sie das Shield einige Tage im Modus `monitor` laufen.
 2. Lesen Sie `php_shield_incidents` und justieren Sie `block_threshold` nach beziehungsweise deaktivieren Sie zu laute Regeln.
-3. Spielen Sie `migrations/schema.sql` ein und setzen Sie `auto_migrate` auf `false`.
+3. Spielen Sie `migrations/schema.sql` ein und setzen Sie `auto_migrate` auf `false` — `config/production.php` ist eine Voreinstellung, die Admin- und Proxy-Einstellungen auch aus der Umgebung liest.
 4. Stellen Sie den Ratenbegrenzer für gleichzeitigen Datenverkehr auf Redis um.
 5. Füllen Sie `trusted_proxies`, wenn Sie hinter einem Reverse-Proxy laufen — Forwarded-Header werden **nur** von diesen Adressen berücksichtigt, und die Kette wird von rechts nach links gelesen.
-6. Schützen Sie das Admin-Dashboard und setzen Sie einen starken Passwort-Hash.
+6. Schützen Sie das Admin-Dashboard; setzen Sie einen starken Passwort-Hash, füllen Sie `admin.allowed_ips`, erwägen Sie `admin.totp_secret`, und geben Sie Datenbank-Zugangsdaten nur über `DB_*`-Umgebungsvariablen an.
 7. Planen Sie `cleanup()` (Aufbewahrung) und `DatabaseRateLimiter::prune()` ein.
 8. Aktivieren Sie `ip_reputation` mit AbuseIPDB.com und halten Sie AbuseIPDB.ru als Rückfallebene bereit.
 9. Rufen Sie `SecurityHeaders::send()` früh im Request auf.

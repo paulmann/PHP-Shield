@@ -1,0 +1,42 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Deynekin\PhpShield\Tests;
+
+use Deynekin\PhpShield\Support\Totp;
+use PHPUnit\Framework\TestCase;
+
+class TotpTest extends TestCase
+{
+    private const RFC_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+
+    public function testRfc6238Vector(): void
+    {
+        $this->assertSame('287082', Totp::code(self::RFC_SECRET, 59));
+        $this->assertTrue(Totp::verify(self::RFC_SECRET, '287082', 1, 59));
+    }
+
+    public function testWindowTolerance(): void
+    {
+        $this->assertTrue(Totp::verify(self::RFC_SECRET, '287082', 1, 89));
+        $this->assertFalse(Totp::verify(self::RFC_SECRET, '287082', 1, 119));
+    }
+
+    public function testRejectsMalformedCodeAndSecret(): void
+    {
+        $this->assertFalse(Totp::verify(self::RFC_SECRET, 'abcdef', 1, 59));
+        $this->assertFalse(Totp::verify(self::RFC_SECRET, '12345', 1, 59));
+        $this->assertFalse(Totp::verify('not-base32!', '287082', 1, 59));
+        $this->assertNull(Totp::code('', 59));
+    }
+
+    public function testCodeIsSixDigits(): void
+    {
+        $code = Totp::code(self::RFC_SECRET, 1234567890);
+
+        $this->assertIsString($code);
+        $this->assertSame(6, strlen($code));
+        $this->assertMatchesRegularExpression('/^\d{6}$/', $code);
+    }
+}

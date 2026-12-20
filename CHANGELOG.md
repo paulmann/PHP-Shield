@@ -5,19 +5,42 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-20
+
 ### Added
 
 - README in six languages — English, Russian, German, Spanish, Chinese and Hindi — with a language switcher on every file.
 - A wiki under `wiki/`: sixteen pages covering configuration, detection, reputation, storage, rate limiting, the dashboard, reverse proxies, deployment, troubleshooting and the upgrade path. Built and published with `ghagent wiki`.
 - Repository hygiene: `.gitattributes`, `.editorconfig`, issue forms, a pull-request template, `CODEOWNERS`, Dependabot, `SUPPORT.md`, `CODE_OF_CONDUCT.md`, `CITATION.cff`.
 - A social preview rendered by `ghagent assets` (`assets/social-preview.png` and `.svg`).
-- A request-flow diagram in Mermaid, translated into all six README files and repeated on the wiki home and architecture pages: the order of the checks, the branch of each layer and the decision array every branch returns.
+- A request-flow diagram in Mermaid, translated into all six README files and repeated on the wiki home and architecture pages.
+- **Detection hardening:** the six rules now cover SQL comment/versioned-comment obfuscation, time-based probes (`SLEEP`, `BENCHMARK`, `WAITFOR`), `CHAR()`/`CONCAT()`/hex, `on*` handlers, `data:`/`srcdoc`, newline/subshell/`${IFS}`/Windows-shell commands, encoded traversal, and `data://`/`expect://`/`phar://`/`zip://` wrappers; 15 adversarial regression cases added.
+- **Payload scanning:** parameter names, up to three decode passes (URL, `stripslashes`, HTML entities, NUL stripping), raw body/JSON (`scan_raw_body`, `max_body_scan_bytes`) and extra headers (`scan_headers`) are scanned.
+- **Admin hardening:** IP login throttle (`admin.login_limit` / `admin.login_window`), login CSRF validation, CSRF rotation after state changes, an `admin_*` audit log shown in the dashboard, optional TOTP 2FA (`admin.totp_secret`, `Support\Totp`), strict session mode, and required `DB_HOST`/`DB_USER`/`DB_PASS`/`DB_NAME` environment variables.
+- `config/production.php` preset: `block`, `auto_migrate = false`, secure cookies, and environment-driven admin/proxy settings; the dashboard warns while `admin.allowed_ips` is empty.
+- **Fixed-window MySQL rate limiter** on `php_shield_rate_counters` (one atomic row per key and window; the legacy `php_shield_rate_limit` is no longer written); `migrations/schema.sql` and `tools/db-selftest.php` updated.
+- `ip_reputation.max_queue` cap for the reputation queue; `incident_throttle_seconds` journal throttle; token-aware `PayloadRedactor` (array cap, idempotent truncation) applied centrally.
+- `trusted_proxies` validation rejects invalid CIDRs and catch-all ranges; `admin.allowed_ips` entries are validated eagerly.
 
 ### Changed
 
+- `challenge` mode now honours `challenge_threshold` for findings below `block_threshold`.
+- Monitor/flag incidents are journaled at most once per `incident_throttle_seconds` per address.
+- Temporary blocks with non-positive duration never become permanent: `blockIp()` ignores them, the dashboard and store default to 3600 s.
 - `docs/wiki.md` is now a map of the documentation instead of a second copy of it; the wiki is the single long-form source.
 - Vulnerability reports go through GitHub private reporting; the personal e-mail address was removed from `SECURITY.md` and `CONTRIBUTING.md`.
 - `AGENTS.md` points at the wiki and the shared rule map instead of repeating the reference tables.
+
+### Security
+
+- Closed detection bypasses: SQL comment/versioned-comment and time-based payloads, `CHAR()`/`CONCAT()`/hex, modern XSS handlers and URIs, shell separators/subshells/`${IFS}`, encoded path traversal, stream wrappers, and additional scanner signatures.
+- Closed double-encoding and HTML-entity bypasses; parameter names, raw body/JSON and extra request headers are now scanned, with `PayloadRedactor` redacting sensitive snippets and context.
+- Fixed admin CSRF: login now validates the token and the token rotates after block/unblock; the redirect target is sanitized and strict session mode is enabled.
+- Removed the `root`/empty-password database fallback from the admin dashboard; login is throttled by IP, admin actions are journaled and optional TOTP 2FA is enforced when configured.
+- `trusted_proxies` now rejects catch-all (`0.0.0.0/0`, `::/0`) and invalid ranges; `admin.allowed_ips` fails loudly on invalid entries.
+- Bounded journal and queue growth (`incident_throttle_seconds`, `ip_reputation.max_queue`, `PayloadRedactor` array cap).
+- Replaced the row-per-request database rate limiter with an atomic fixed-window counter table.
+- A temporary block with duration `0` or `null` can no longer become permanent.
 
 ## [2.1.0] - 2026-11-08
 
@@ -113,7 +136,8 @@ The rebranded release: the project formerly shipped as *SecurityMiddleware* is n
 
 - Initial modular release: detection rules, score-based blocking, modes, safe IP resolution, admin dashboard, payload redaction.
 
-[Unreleased]: https://github.com/paulmann/PHP-Shield/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/paulmann/PHP-Shield/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/paulmann/PHP-Shield/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/paulmann/PHP-Shield/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/paulmann/PHP-Shield/releases/tag/v2.0.0
 [1.1.0]: https://github.com/paulmann/PHP-Shield/releases

@@ -18,10 +18,9 @@ class SuspiciousHeaderRule extends AbstractRule
 
     public function check(string $value, string $fieldName): array
     {
-        // This rule is primarily used for User-Agent and specific headers
         $patterns = [
-            '/(sqlmap|nikto|nmap|metasploit|burpsuite|acunetix|w3af)/i' => 70,
-            '/(masscan|zgrab|dirbuster)/i' => 60,
+            '/\b(sqlmap|nikto|nmap|metasploit|burpsuite|acunetix|w3af|nuclei|havij|commix|dalfox|xsstrike)\b/i' => 70,
+            '/\b(masscan|zgrab|dirbuster|gobuster|ffuf|wfuzz|feroxbuster|dirsearch|joomscan|wpscan|hydra|patator|openvas|nessus|qualys|zaproxy|libwww-perl)\b/i' => 60,
         ];
 
         foreach ($patterns as $pattern => $score) {

@@ -16,7 +16,8 @@ final class MysqlReputationQueue implements ReputationQueueInterface
 
     public function __construct(
         private readonly \mysqli $db,
-        private readonly bool $autoMigrate = true
+        private readonly bool $autoMigrate = true,
+        private readonly int $maxSize = 0
     ) {
         if ($this->autoMigrate) {
             $this->ensureTable();
@@ -26,6 +27,10 @@ final class MysqlReputationQueue implements ReputationQueueInterface
     public function push(string $ip): void
     {
         if ($ip === '') {
+            return;
+        }
+
+        if ($this->maxSize > 0 && $this->size() >= $this->maxSize) {
             return;
         }
 

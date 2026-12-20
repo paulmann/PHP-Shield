@@ -82,6 +82,13 @@ class AdminAccessTest extends TestCase
         $this->assertFalse($access->allows('198.51.100.7'));
     }
 
+    public function testInvalidAllowlistEntryIsRejectedLoudly(): void
+    {
+        $this->expectException(\Deynekin\PhpShield\Exception\ConfigurationException::class);
+
+        new AdminAccess(['admin' => ['allowed_ips' => ['not-a-cidr']]]);
+    }
+
     /**
      * @param list<string> $allowed
      * @param list<string> $trustedProxies

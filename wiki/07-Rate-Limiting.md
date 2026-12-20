@@ -21,12 +21,13 @@ name to `inspect()` gets separate budgets for `/login` and `/api/search`.
 
 | Backend | Mechanism | Strength | Weakness |
 |---|---|---|---|
-| `DatabaseRateLimiter` | two statements: count, then insert | no extra service, survives restarts | a burst can overshoot by the number of in-flight requests between the two statements |
+| `DatabaseRateLimiter` | one atomic `INSERT ... ON DUPLICATE KEY UPDATE` fixed-window counter on `php_shield_rate_counters` (one row per key and window) | no extra service, survives restarts, bounded table size | fixed window rather than sliding; the read after the increment can lag a concurrent request |
 | `RedisRateLimiter` | atomic `INCR` + `EXPIRE` | exact under concurrency, fast | one more service; fails open if Redis is unreachable |
 
 Choose the database limiter for low and medium traffic and a single web node. Move to Redis as soon as
 two PHP workers can accept requests at the same moment and precision matters — which is most
-production sites.
+production sites. The database counters are keyed by a hash when a key exceeds 191 bytes, and one row
+is kept per key per window instead of one row per request.
 
 ```php
 $config['rate_limiter'] = 'redis';
@@ -55,7 +56,7 @@ $limiter->prune();
 or in SQL:
 
 ```sql
-DELETE FROM php_shield_rate_limit WHERE created_at < DATE_SUB(NOW(), INTERVAL 2 DAY);
+DELETE FROM php_shield_rate_counters WHERE window_start < UNIX_TIMESTAMP(NOW()) - 172800;
 ```
 
 The Redis limiter needs no maintenance: entries expire on their own.

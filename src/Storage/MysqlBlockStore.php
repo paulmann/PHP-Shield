@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Deynekin\PhpShield\Storage;
 
+use Deynekin\PhpShield\Support\PayloadRedactor;
+
 /**
  * MySQL/MariaDB block store: blocks, incident journal, failed-attempt counters.
  *
@@ -69,10 +71,14 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         $severity = in_array($severity, self::SEVERITIES, true) ? $severity : 'medium';
         $reason = mb_substr($reason, 0, 255);
 
+        if ($type !== 'permanent' && ($durationSeconds === null || $durationSeconds <= 0)) {
+            $durationSeconds = 3600;
+        }
+
         // Expiry is computed by MySQL, never by PHP: the two clocks may sit in
         // different time zones and a PHP-side date would then be compared
         // against NOW() and expire immediately.
-        if ($durationSeconds === null || $durationSeconds <= 0) {
+        if ($type === 'permanent' || $durationSeconds === null) {
             $stmt = $this->statement(
                 'INSERT INTO php_shield_ip_blocks (ip_address, block_type, severity, reason, expires_at, created_at)
                  VALUES (?, ?, ?, ?, NULL, NOW())
@@ -157,6 +163,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         $contextJson = null;
 
         if ($context !== []) {
+            $context = PayloadRedactor::redact($context);
             // Never throw here: an invalid UTF-8 byte in a scanned payload must
             // not turn threat logging into a fatal error.
             $encoded = json_encode(

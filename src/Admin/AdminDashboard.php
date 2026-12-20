@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Deynekin\PhpShield\Admin;
 
+use Deynekin\PhpShield\RateLimiting\RateLimiterInterface;
 use Deynekin\PhpShield\Storage\BlockStoreInterface;
 use Deynekin\PhpShield\Support\Config;
 use Deynekin\PhpShield\Support\PayloadRedactor;
+use Deynekin\PhpShield\Support\Totp;
+use Throwable;
 
 /**
  * Admin dashboard helper for authentication and management actions.
@@ -25,11 +28,16 @@ final class AdminDashboard
 
     private const MAX_FAILURES = 5;
     private const LOCKOUT_SECONDS = 300;
+    private const DEFAULT_LOGIN_LIMIT = 5;
+    private const DEFAULT_LOGIN_WINDOW = 300;
+    private const DEFAULT_BLOCK_DURATION = 3600;
     private const BLOCK_TYPES = ['temporary', 'permanent'];
 
     private readonly Config $config;
 
     private readonly SessionInterface $session;
+
+    private string $lastAuthError = '';
 
     /**
      * @param array<string, mixed> $config
@@ -37,7 +45,9 @@ final class AdminDashboard
     public function __construct(
         private readonly BlockStoreInterface $blockStore,
         array $config = [],
-        ?SessionInterface $session = null
+        ?SessionInterface $session = null,
+        private readonly ?RateLimiterInterface $rateLimiter = null,
+        private readonly ?string $clientIp = null
     ) {
         $this->config = Config::fromArray($config);
 
@@ -82,9 +92,26 @@ final class AdminDashboard
         return true;
     }
 
-    public function authenticate(string $username, string $password): bool
+    public function authenticate(string $username, string $password, ?string $totpCode = null): bool
     {
-        if (!$this->adminEnabled() || $this->isLockedOut()) {
+        $this->lastAuthError = '';
+
+        if (!$this->adminEnabled()) {
+            $this->lastAuthError = 'disabled';
+
+            return false;
+        }
+
+        if ($this->isLockedOut()) {
+            $this->lastAuthError = 'locked';
+
+            return false;
+        }
+
+        if (!$this->consumeLoginAttempt()) {
+            $this->lastAuthError = 'rate_limited';
+            $this->auditLoginFailure($username, 'rate_limited');
+
             return false;
         }
 
@@ -93,15 +120,20 @@ final class AdminDashboard
 
         if ($expectedHash === '') {
             $this->registerFailure();
+            $this->lastAuthError = 'disabled';
 
             return false;
         }
 
         $userMatches = hash_equals($expectedUser, $username);
         $passwordMatches = password_verify($password, $expectedHash);
+        $totpSecret = $this->totpSecret();
+        $totpMatches = $totpSecret === '' || (is_string($totpCode) && Totp::verify($totpSecret, $totpCode));
 
-        if (!$userMatches || !$passwordMatches) {
+        if (!$userMatches || !$passwordMatches || !$totpMatches) {
             $this->registerFailure();
+            $this->lastAuthError = 'invalid_credentials';
+            $this->auditLoginFailure($username, 'invalid_credentials');
 
             return false;
         }
@@ -113,13 +145,30 @@ final class AdminDashboard
         $this->session->set(self::SESSION_CSRF, self::newToken());
         $this->session->remove(self::SESSION_FAILURES);
         $this->session->remove(self::SESSION_LOCKED);
+        $this->audit('login_success', 'Admin login succeeded', ['username' => $expectedUser]);
 
         return true;
     }
 
+    public function getLastAuthError(): string
+    {
+        return $this->lastAuthError;
+    }
+
+    public function isTotpEnabled(): bool
+    {
+        return $this->totpSecret() !== '';
+    }
+
     public function logout(): void
     {
+        $wasAuthenticated = $this->session->get(self::SESSION_AUTH) === true;
+        $user = $this->session->get(self::SESSION_USER);
         $this->session->destroy();
+
+        if ($wasAuthenticated) {
+            $this->audit('logout', 'Admin logged out', is_string($user) ? ['username' => $user] : []);
+        }
     }
 
     /**
@@ -191,6 +240,31 @@ final class AdminDashboard
     }
 
     /**
+     * @return list<array<string, mixed>>
+     */
+    public function recentAuditLog(int $limit = 50): array
+    {
+        $limit = max(1, min(200, $limit));
+        $rows = [];
+
+        foreach ($this->blockStore->getRecentIncidents(500) as $row) {
+            $type = $row['incident_type'] ?? $row['type'] ?? null;
+
+            if (!is_string($type) || !str_starts_with($type, 'admin_')) {
+                continue;
+            }
+
+            $rows[] = $row;
+
+            if (count($rows) >= $limit) {
+                break;
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
      * Configuration with credentials masked, safe to render in a browser.
      *
      * @return array<array-key, mixed>
@@ -207,6 +281,7 @@ final class AdminDashboard
         }
 
         $this->blockStore->unblock($ip);
+        $this->audit('unblock', "Admin unblocked {$ip}", ['target_ip' => $ip], 'medium');
 
         return true;
     }
@@ -221,7 +296,21 @@ final class AdminDashboard
             $type = 'temporary';
         }
 
-        $this->blockStore->block($ip, $reason, $duration > 0 ? $duration : null, $type);
+        $reason = mb_substr(trim($reason) !== '' ? $reason : 'Manual block', 0, 255);
+
+        if ($type === 'permanent') {
+            $this->blockStore->block($ip, $reason, null, 'permanent');
+        } else {
+            $effectiveDuration = $duration > 0 ? $duration : self::DEFAULT_BLOCK_DURATION;
+            $this->blockStore->block($ip, $reason, $effectiveDuration, 'temporary');
+        }
+
+        $this->audit(
+            'block',
+            "Admin blocked {$ip}",
+            ['target_ip' => $ip, 'reason' => $reason, 'duration' => $duration, 'type' => $type],
+            'medium'
+        );
 
         return true;
     }
@@ -229,6 +318,24 @@ final class AdminDashboard
     private function adminEnabled(): bool
     {
         return $this->config->nestedBool('admin.enabled', false);
+    }
+
+    private function totpSecret(): string
+    {
+        return trim($this->config->nestedString('admin.totp_secret', ''));
+    }
+
+    private function consumeLoginAttempt(): bool
+    {
+        if (!$this->rateLimiter instanceof RateLimiterInterface) {
+            return true;
+        }
+
+        $limit = max(1, $this->config->nestedInt('admin.login_limit', self::DEFAULT_LOGIN_LIMIT));
+        $window = max(1, $this->config->nestedInt('admin.login_window', self::DEFAULT_LOGIN_WINDOW));
+        $ip = is_string($this->clientIp) && $this->clientIp !== '' ? $this->clientIp : 'unknown';
+
+        return $this->rateLimiter->allow('admin_login:' . $ip, $limit, $window);
     }
 
     private function isLockedOut(): bool
@@ -261,6 +368,49 @@ final class AdminDashboard
         }
 
         $this->session->set(self::SESSION_FAILURES, $count);
+    }
+
+    private function auditLoginFailure(string $username, string $reason): void
+    {
+        $ip = is_string($this->clientIp) ? $this->clientIp : '';
+
+        if ($ip !== '' && $this->blockStore->countIncidents($ip, 60) >= 10) {
+            return;
+        }
+
+        $this->audit(
+            'login_failed',
+            'Admin login failed',
+            ['username' => mb_substr($username, 0, 64), 'reason' => $reason],
+            'medium'
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $context
+     */
+    private function audit(string $action, string $description, array $context = [], string $severity = 'low'): void
+    {
+        $ip = is_string($this->clientIp) ? $this->clientIp : '';
+
+        $context['action'] = $action;
+
+        if ($ip !== '') {
+            $context['client_ip'] = $ip;
+        }
+
+        try {
+            $this->blockStore->logIncident(
+                $ip !== '' ? $ip : '0.0.0.0',
+                null,
+                'admin_' . $action,
+                $description,
+                $severity,
+                $context
+            );
+        } catch (Throwable $exception) {
+            error_log('PHP-Shield AdminDashboard audit: ' . $exception->getMessage());
+        }
     }
 
     private static function newToken(): string

@@ -5,7 +5,10 @@
 - Trusted addresses are never blocked and never counted.
 - A single detection never produces a permanent ban.
 - Infrastructure failures (database, Redis, reputation API) never block a visitor; they are logged.
-- Secrets are never written to logs or rendered by the dashboard.
+- Secrets are never written to logs or rendered by the dashboard; incident context is redacted and
+  admin actions are journaled as `admin_*` records.
+- Admin login is throttled by IP and session, CSRF tokens rotate after state changes, and optional
+  TOTP 2FA is enforced when configured.
 
 These are the invariants to test a change against. `ShieldTest`, `SecurityMiddlewareTest` and
 `AdminDashboardTest` encode them.
@@ -49,9 +52,32 @@ All seventeen are closed and each fixed defect has a regression test. The full r
 verification table and the live measurements, is
 [docs/security-review.md](https://github.com/paulmann/PHP-Shield/blob/main/docs/security-review.md).
 
+## The 2.2.0 review in one table
+
+| ID | Severity | Finding | Status |
+|---|---|---|---|
+| S-01 | High | Signature rules were bypassable with SQL comments, versioned comments, time-based functions, `CHAR()`/`CONCAT()`, `on*` handlers, `data:`/`srcdoc`, encoded traversal and stream wrappers | Fixed (expanded rules + adversarial tests) |
+| S-02 | High | Admin login skipped CSRF validation; the CSRF token did not rotate after block/unblock | Fixed |
+| S-03 | High | Admin DB credentials fell back to `root`/an empty password | Fixed (all `DB_*` variables required) |
+| S-04 | High | Admin login throttle was session-only; no admin audit log; no 2FA option | Fixed (IP rate limit, `admin_*` journal, optional TOTP) |
+| S-05 | Medium | Double/triple URL-encoding and HTML entities bypassed detection; parameter names, raw body/JSON and extra headers were not scanned | Fixed |
+| S-06 | Medium | `challenge_threshold` was ignored in `challenge` mode | Fixed |
+| S-07 | Medium | `trusted_proxies` accepted `0.0.0.0/0`/`::/0` and invalid CIDRs — full client-IP spoofing if misconfigured | Fixed (`ConfigurationException`) |
+| S-08 | Medium | Monitor/flag findings could flood the incident journal | Fixed (`incident_throttle_seconds`, array caps) |
+| S-09 | Medium | Reputation queue could grow without bound | Fixed (`ip_reputation.max_queue`) |
+| S-10 | Medium | `DatabaseRateLimiter` inserted one row per request; read-then-insert was not atomic | Fixed (fixed-window atomic counter table) |
+| S-11 | Medium | Dashboard allowlist was off by default without a warning | Fixed (panel warning, production preset) |
+| S-12 | Medium | Admin dashboard ran DDL regardless of `auto_migrate`; no production preset | Fixed |
+| S-13 | Low | A temporary block with duration `0`/`null` became permanent | Fixed |
+| S-14 | Low | `PayloadRedactor` missed several sensitive key shapes | Fixed |
+| S-15 | Low | Admin `Location` header used unsanitized `REQUEST_URI`; no strict session mode | Fixed |
+
+All fifteen are closed and covered by regression tests.
+
 ## Residual risks — read these before deploying
 
-1. **Signature detection is not a WAF.** Obfuscated but syntactically legal payloads pass. Prepared
+1. **Signature detection is not a WAF.** Obfuscated but syntactically legal payloads still pass;
+   2.2 widened the patterns and decode depth, it did not turn the library into a parser. Prepared
    statements and output encoding come first; this library is the layer that notices the noise.
 2. **Reputation is advisory.** Below `block_score` nothing blocks, by design — a bad entry in a
    third-party database cannot lock a visitor out.
@@ -61,8 +87,12 @@ verification table and the live measurements, is
    parser, the URL, the `Key:` header and the 401/422/429 handling are covered by fixtures. Re-run
    `tools/live-abuseipdb.php <ip> --provider=ru` once the service is reachable.
 5. **Redis failure returns "allowed".** Documented; to change it, implement `RateLimiterInterface`.
-6. **`DatabaseRateLimiter` is not atomic** (count, then insert). The overshoot equals the number of
-   in-flight requests; use Redis where precision matters.
+6. **`DatabaseRateLimiter` uses a fixed window** with a follow-up read; it is atomic for the increment
+   but not a sliding window. Use Redis where precision matters.
+7. **`scan_raw_body` reads `php://input` only in web SAPIs** (or when the caller passes the body as the
+   fifth `inspect()` argument); `max_body_scan_bytes` truncates long bodies.
+8. **TOTP 2FA and the IP allowlist are optional.** The dashboard warns while `admin.allowed_ips` is
+   empty and enforces TOTP only when `admin.totp_secret` is configured; set both in production.
 
 ## Hardening a deployment
 

@@ -30,6 +30,8 @@ $config['trusted_proxies'] = [
 ```
 
 Keep the list exact. A `/8` that covers more than your proxies is the same bug in a different shape.
+Invalid ranges and catch-all ranges (`0.0.0.0/0`, `::/0`) are rejected with
+`ConfigurationException` instead of silently accepting every peer as a trusted proxy.
 
 ## Recipes
 
@@ -47,7 +49,12 @@ $config['trusted_proxies'] = ['127.0.0.1', '::1'];
 **Cloudflare:** the client address is in `CF-Connecting-IP`, which the library does not read (it is
 another header a client could try to set). Either restrict origin access to Cloudflare ranges and let
 `X-Forwarded-For` carry the address, or read `CF-Connecting-IP` yourself and pass your own
-`$server['REMOTE_ADDR']` into `inspect()`.
+`$server['REMOTE_ADDR']` into `inspect()`. Cloudflare publishes its current ranges at
+<https://www.cloudflare.com/ips/> — copy the list from there rather than hard-coding an old snapshot.
+
+**AWS ALB / NLB:** put the load-balancer subnet CIDRs into `trusted_proxies`; the current AWS ranges
+are published as JSON at <https://ip-ranges.amazonaws.com/ip-ranges.json> (filter by `region` and
+`service: "ELB"` / `"AMAZON"`). Verify the list after AWS announces range changes.
 
 **Two proxies in a row** (CDN → nginx → PHP): the chain is `client, cdn-edge`; reading right to left
 and skipping trusted hops lands on the CDN edge address unless the edge is also in `trusted_proxies`.

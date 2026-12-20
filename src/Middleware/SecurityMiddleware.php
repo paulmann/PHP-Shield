@@ -9,6 +9,7 @@ use Deynekin\PhpShield\Storage\BlockStoreInterface;
 use Deynekin\PhpShield\Storage\FailedAttemptStoreInterface;
 use Deynekin\PhpShield\Storage\MaintenanceStoreInterface;
 use Deynekin\PhpShield\Support\Config;
+use Deynekin\PhpShield\Support\PayloadRedactor;
 
 /**
  * Security state and block policy — the state half of PHP Shield.
@@ -96,6 +97,10 @@ class SecurityMiddleware
 
         $duration = $ttl ?? $this->durationFor($severity);
 
+        if ($duration <= 0) {
+            return;
+        }
+
         $this->store->block($ip, $reason, $duration, self::BLOCK_TEMPORARY, $this->normalizeSeverity($severity));
     }
 
@@ -133,7 +138,14 @@ class SecurityMiddleware
         array $context = [],
         ?int $userId = null
     ): void {
-        $this->store->logIncident($ip, $userId, $type, $description, $this->normalizeSeverity($severity), $context);
+        $this->store->logIncident(
+            $ip,
+            $userId,
+            $type,
+            $description,
+            $this->normalizeSeverity($severity),
+            PayloadRedactor::redact($context)
+        );
     }
 
     /**

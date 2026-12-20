@@ -51,14 +51,14 @@ flowchart TD
     SCORED -->|block_score and above| BLOCK3["block + incident"]
     BLOCK3 --> DENY403C["403 ip_reputation"]
     SCORED -->|flag_score and above| JOURNAL1["journal only"]
-    JOURNAL1 --> SCAN["payload scan: 6 rules over GET, POST, REQUEST_URI"]
+    JOURNAL1 --> SCAN["payload scan: 6 rules over GET, POST, REQUEST_URI, raw body/JSON, headers"]
     SCORED -->|below, no data or outage| SCAN
     SCAN --> FINDING{"score"}
     FINDING -->|block mode, threshold reached| BLOCK4["journal + block"]
     BLOCK4 --> DENY403D["403 threat_detected"]
     FINDING -->|challenge mode, threshold reached| DENY403E["403 challenge_required"]
     FINDING -->|suspicious| JOURNAL2["journal once per 10 min"]
-    JOURNAL2 --> HEADERS["header scan: User-Agent"]
+    JOURNAL2 --> HEADERS["header scan: User-Agent + scan_headers"]
     FINDING -->|clean| HEADERS
     HEADERS -->|scanner| JOURNAL3["journal or block"]
     HEADERS -->|clean| ALLOW

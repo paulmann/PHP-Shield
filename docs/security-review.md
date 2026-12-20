@@ -60,3 +60,59 @@ rule without `setRiskyAllowed(true)`.
 4. **AbuseIPDB.ru is untested live** — the host was unreachable; only the contract (fixtures, header, URL, error codes) is verified. Re-run `tools/live-abuseipdb.php --provider=ru` once the service is up.
 5. **Redis failure returns "allowed"** — documented, configurable only by implementing `RateLimiterInterface`.
 6. **`DatabaseRateLimiter` is not atomic** (count-then-insert). For strict limits use Redis; the overshoot equals the number of in-flight requests.
+
+---
+
+# Security review — PHP Shield 2.2.0
+
+Scope: `src/`, `public/admin/`, `config/`, `migrations/schema.sql`, `tools/db-selftest.php`.
+Method: manual review, PHPStan level max, the full unit suite and adversarial payload tests. The
+review combined an internal audit with the findings reported by an external Grok audit.
+
+## Findings
+
+| ID | Severity | Area | Finding | Status |
+|---|---|---|---|---|
+| S-01 | High | `Detection/*` | Signature rules were bypassable with SQL comments and versioned comments, time-based functions, `CHAR()`/`CONCAT()`/hex, `on*` handlers, `data:`/`srcdoc`, newline/subshell/`${IFS}` commands, encoded traversal, and `data://`/`expect://`/`phar://`/`zip://` wrappers | Fixed; adversarial tests added |
+| S-02 | High | `public/admin`, `Admin/AdminDashboard` | The login POST skipped CSRF validation; the CSRF token was not rotated after block/unblock | Fixed |
+| S-03 | High | `public/admin` | Database credentials fell back to `root`/an empty password | Fixed; all `DB_*` variables required |
+| S-04 | High | `Admin/AdminDashboard` | Login throttling was session-only; no audit log; no 2FA | Fixed; IP rate limit, `admin_*` journal, optional TOTP |
+| S-05 | Medium | `Middleware/Shield` | Double/triple URL-encoding and HTML entities bypassed detection; parameter names, raw body/JSON and extra headers were not scanned | Fixed |
+| S-06 | Medium | `Middleware/Shield` | `challenge_threshold` was ignored in `challenge` mode | Fixed |
+| S-07 | Medium | `Ip/IpResolver` | `trusted_proxies` accepted `0.0.0.0/0`, `::/0` and invalid CIDRs — full client-IP spoofing if misconfigured | Fixed; `ConfigurationException` |
+| S-08 | Medium | `Middleware/Shield`, `Support/PayloadRedactor` | Monitor/flag findings could flood the journal; payload context was unbounded | Fixed; throttle and array caps |
+| S-09 | Medium | `ThreatIntel/*ReputationQueue` | The reputation queue could grow without bound | Fixed; `ip_reputation.max_queue` |
+| S-10 | Medium | `RateLimiting/DatabaseRateLimiter` | One row per request and a non-atomic count-then-insert | Fixed; fixed-window atomic counter table |
+| S-11 | Medium | `config/default.php`, admin UI | The IP allowlist was off by default with no warning | Fixed; panel warning and production preset |
+| S-12 | Medium | `public/admin`, `config/*` | The dashboard ran DDL regardless of `auto_migrate`; no production preset existed | Fixed |
+| S-13 | Low | `Storage/MysqlBlockStore`, `Admin/AdminDashboard` | A temporary block with duration `0`/`null` became permanent | Fixed; temporary blocks default to 3600 s or are ignored |
+| S-14 | Low | `Support/PayloadRedactor` | Sensitive key variants (`pass`, `userPass`, `access_key`, `otp`, …) were not redacted | Fixed |
+| S-15 | Low | `public/admin`, `Admin/NativeSession` | The `Location` header used unsanitized `REQUEST_URI`; strict session mode was not enabled | Fixed |
+
+## Verification performed
+
+| Check | Command | Result |
+|---|---|---|
+| Unit tests | `composer test` (PHPUnit 10.5) | 184 tests, 462 assertions, green |
+| Static analysis | `php vendor/bin/phpstan analyse --memory-limit=1G` (level max) | 0 errors |
+| Coding standard | `composer cs-check` | clean |
+| Syntax | `php -l` over `src`, `tests`, `config`, `public`, `tools` | 0 errors |
+| Database | `php -d extension=mysqli tools/db-selftest.php php_shield_test` | not run in this review environment: no MySQL credentials were available (`MYSQL_PWD` unset); the script now covers `php_shield_rate_counters` and the queue cap |
+
+## Regression coverage added
+
+- `DetectionRulesTest` — 15 adversarial and negative cases across all six rules (comments, time-based SQL, modern XSS, shell separators, encoded traversal, stream wrappers, more scanners).
+- `ShieldTest` — double encoding, HTML entities, parameter-name scanning, extra headers, raw JSON/plain bodies, challenge threshold, monitor/rate-limit throttling, sensitive snippet redaction.
+- `AdminDashboardTest`, `TotpTest` — TOTP RFC 6238 vector, required TOTP, IP login rate limit, audit records, temporary/permanent block duration.
+- `IpResolverTest`, `CidrMatcherTest`, `AdminAccessTest` — catch-all/invalid proxy rejection, CIDR validation, spoofed header with port, invalid allowlist.
+- `PayloadRedactorTest`, `SecurityMiddlewareTest` — additional sensitive keys, array cap, idempotent truncation, context redaction, zero-duration block.
+
+## Residual risks — 2.2.0
+
+1. **Signature detection is not a WAF.** Obfuscated but syntactically legal payloads still pass; 2.2 widened the patterns and decode depth, it did not turn the library into a parser.
+2. **Reputation is advisory.** Below `block_score` nothing blocks by design.
+3. **Fail-open is a deliberate trade-off** (ADR-006).
+4. **AbuseIPDB.ru remains verified by contract, not live.**
+5. **`DatabaseRateLimiter` uses a fixed window** with a follow-up read; use Redis where precision matters.
+6. **`scan_raw_body` reads `php://input` only in web SAPIs** (or when the caller passes the body as the fifth `inspect()` argument); long bodies are truncated.
+7. **TOTP 2FA and the IP allowlist are optional**; the panel warns while the allowlist is empty and enforces TOTP only when configured.

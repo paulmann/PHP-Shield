@@ -11,8 +11,12 @@ configuration through `Support\Config` — a wrong type, an unknown mode or an u
 | `enabled` | `true` | master switch for the whole shield |
 | `mode` | `monitor` | `monitor`, `challenge`, `block`; any other value throws |
 | `enable_content_scanning` | `true` | scan GET/POST payloads |
-| `enable_header_scanning` | `true` | scan request headers (User-Agent) |
+| `enable_header_scanning` | `true` | scan request headers (User-Agent and `scan_headers`) |
 | `scan_request_uri` | `true` | also scan `REQUEST_URI`: parameters that never reach the application still hit the server |
+| `scan_raw_body` | `true` | scan the raw body; JSON is unpacked recursively, the caller may pass it as the fifth `inspect()` argument |
+| `max_body_scan_bytes` | `65536` | hard limit for body scanning |
+| `scan_headers` | `HTTP_REFERER`, `HTTP_ORIGIN`, `HTTP_COOKIE`, `HTTP_X_FORWARDED_FOR`, `HTTP_X_REAL_IP` | extra request headers checked with every enabled rule |
+| `incident_throttle_seconds` | `600` | repeated monitor/flag findings from one address are journaled at most once per window |
 
 ## Thresholds and durations
 
@@ -34,7 +38,7 @@ hours. A permanent block is never automatic.
 | Key | Default | Notes |
 |---|---|---|
 | `trusted_ips` | `127.0.0.1`, `::1` | every address here bypasses **all** checks and is never counted |
-| `trusted_proxies` | empty | only these may set `X-Forwarded-For` / `X-Real-IP`; the chain is read right to left |
+| `trusted_proxies` | empty | only these may set `X-Forwarded-For` / `X-Real-IP`; the chain is read right to left; invalid ranges and catch-all ranges (`0.0.0.0/0`, `::/0`) raise `ConfigurationException` |
 
 Keep both lists short. A `trusted_ips` entry that a client can reach through a spoofed forwarded
 header is a full bypass — that defect existed in 1.x and is covered by `IpResolverTest` now.
@@ -73,6 +77,7 @@ Rule scores and patterns: [Detection rules](03-Detection-Rules.md).
 | `ip_reputation.timeout` | `2` | per-request timeout in seconds |
 | `ip_reputation.circuit_breaker.failures` | `5` | consecutive errors before a provider is skipped |
 | `ip_reputation.circuit_breaker.cooldown` | `120` | seconds the broken provider is skipped |
+| `ip_reputation.max_queue` | `10000` | hard cap on the waiting queue; `0` = unlimited |
 | `ip_reputation.providers[]` | `.com`, then `.ru` | tried in order; keys come from `api_key_env` |
 
 Full behaviour, quota handling and the fallback ladder: [IP reputation](04-IP-Reputation.md).
@@ -81,7 +86,7 @@ Full behaviour, quota handling and the fallback ladder: [IP reputation](04-IP-Re
 
 | Key | Default | Notes |
 |---|---|---|
-| `auto_migrate` | `true` | create tables on first use; set `false` in production and apply `../migrations/schema.sql` |
+| `auto_migrate` | `true` | create tables on first use; set `false` in production and apply `../migrations/schema.sql` (`../config/production.php` does this) |
 | `rate_limiter` | `database` | `database` or `redis`; any other value throws |
 | `redis.host`, `redis.port` | `127.0.0.1`, `6379` | connection for `RedisRateLimiter` |
 | `redis.password` | `null` | masked in the dashboard dump |
@@ -99,8 +104,25 @@ Full behaviour, quota handling and the fallback ladder: [IP reputation](04-IP-Re
 | `admin.session_timeout` | `3600` | idle timeout in seconds |
 | `admin.cookie_samesite` | `Strict` | `Strict`, `Lax` or `None` |
 | `admin.cookie_secure` | `null` | `null` decides from `$_SERVER['HTTPS']` |
+| `admin.login_limit` | `5` | login attempts per IP per window through the rate limiter |
+| `admin.login_window` | `300` | login throttle window in seconds |
+| `admin.totp_secret` | empty | optional base32 TOTP secret (RFC 6238, 30 s, 6 digits) |
+| `admin.allowed_ips` | empty | dashboard IP allowlist; empty is disabled and shows a warning in the panel |
+
+The dashboard also needs `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME` in the environment; there is
+no fallback to `root` or an empty password.
 
 ## A production-shaped configuration
+
+`../config/production.php` is a preset with `mode = block`, `auto_migrate = false`,
+`admin.cookie_secure = true`, and environment-driven `trusted_proxies`, admin hash, TOTP secret and
+allowlist:
+
+```php
+$config = require 'config/production.php';
+```
+
+Equivalently, by hand:
 
 ```php
 $config = require 'config/default.php';
@@ -114,6 +136,8 @@ $config['ip_reputation'] = array_merge($config['ip_reputation'], [
     'enabled' => true,
 ]);
 $config['admin']['password_hash'] = getenv('PHP_SHIELD_ADMIN_HASH');
+$config['admin']['totp_secret'] = getenv('PHP_SHIELD_ADMIN_TOTP_SECRET');
+$config['admin']['allowed_ips'] = ['10.20.0.0/24'];
 ```
 
 Keys never live in the file: `api_key_env` names an environment variable, and the password hash comes

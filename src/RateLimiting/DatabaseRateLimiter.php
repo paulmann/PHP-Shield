@@ -5,17 +5,22 @@ declare(strict_types=1);
 namespace Deynekin\PhpShield\RateLimiting;
 
 /**
- * Counter table rate limiter.
+ * Fixed-window counter rate limiter on MySQL.
  *
- * Suitable for low and medium traffic. The check and the insert are two
- * statements, so a burst of concurrent requests can overshoot the limit by the
- * number of in-flight requests. Use RedisRateLimiter when that matters.
+ * One row per key holds the current window start and hit count, updated with
+ * a single atomic INSERT ... ON DUPLICATE KEY UPDATE, so the table stays
+ * small instead of growing by one row per request. Suitable for low and
+ * medium traffic; use RedisRateLimiter for high concurrency.
  *
  * Rows are never removed automatically: schedule prune() (or the SQL in
- * migrations/schema.sql) so the table does not grow without bound.
+ * migrations/schema.sql) so expired windows do not accumulate.
  */
 class DatabaseRateLimiter implements RateLimiterInterface
 {
+    private const TABLE = 'php_shield_rate_counters';
+
+    private const MAX_KEY_LENGTH = 191;
+
     public function __construct(
         private readonly \mysqli $db,
         private readonly bool $autoMigrate = true
@@ -29,32 +34,55 @@ class DatabaseRateLimiter implements RateLimiterInterface
     {
         $limit = max(1, $limit);
         $windowSeconds = max(1, $windowSeconds);
+        $now = time();
+        $windowStart = $now - ($now % $windowSeconds);
+        $storageKey = $this->storageKey($key);
 
-        $hits = $this->countHits($key, $windowSeconds);
+        try {
+            $stmt = $this->db->prepare(
+                'INSERT INTO ' . self::TABLE . ' (rate_key, window_start, hits, updated_at)
+                 VALUES (?, ?, 1, NOW())
+                 ON DUPLICATE KEY UPDATE
+                     hits = IF(window_start = VALUES(window_start), hits + 1, 1),
+                     window_start = VALUES(window_start),
+                     updated_at = NOW()'
+            );
+
+            if ($stmt === false) {
+                return true;
+            }
+
+            $stmt->bind_param('si', $storageKey, $windowStart);
+            $stmt->execute();
+            $stmt->close();
+        } catch (\mysqli_sql_exception $exception) {
+            error_log('PHP-Shield DatabaseRateLimiter: ' . $exception->getMessage());
+
+            return true;
+        }
+
+        $hits = $this->currentHits($storageKey, $windowStart);
 
         if ($hits === null) {
             // Fail open: a database problem must not block every visitor.
             return true;
         }
 
-        if ($hits >= $limit) {
-            return false;
-        }
-
-        $this->recordHit($key);
-
-        return true;
+        return $hits <= $limit;
     }
 
     public function getRemaining(string $key, int $limit, int $windowSeconds): int
     {
-        $hits = $this->countHits($key, max(1, $windowSeconds));
+        $windowSeconds = max(1, $windowSeconds);
+        $now = time();
+        $windowStart = $now - ($now % $windowSeconds);
+        $hits = $this->currentHits($this->storageKey($key), $windowStart);
 
         return max(0, $limit - ($hits ?? 0));
     }
 
     /**
-     * Delete rows older than the given age.
+     * Delete counters whose window started before the given age.
      *
      * @return int number of deleted rows, 0 when the statement failed
      */
@@ -63,7 +91,7 @@ class DatabaseRateLimiter implements RateLimiterInterface
         $cutoff = time() - max(60, $olderThanSeconds);
 
         try {
-            $stmt = $this->db->prepare('DELETE FROM php_shield_rate_limit WHERE created_at < FROM_UNIXTIME(?)');
+            $stmt = $this->db->prepare('DELETE FROM ' . self::TABLE . ' WHERE window_start < ?');
 
             if ($stmt === false) {
                 return 0;
@@ -82,14 +110,11 @@ class DatabaseRateLimiter implements RateLimiterInterface
         }
     }
 
-    private function countHits(string $key, int $windowSeconds): ?int
+    private function currentHits(string $key, int $windowStart): ?int
     {
-        $windowStart = time() - $windowSeconds;
-
         try {
             $stmt = $this->db->prepare(
-                'SELECT COUNT(*) AS cnt FROM php_shield_rate_limit
-                 WHERE rate_key = ? AND created_at >= FROM_UNIXTIME(?)'
+                'SELECT hits FROM ' . self::TABLE . ' WHERE rate_key = ? AND window_start = ? LIMIT 1'
             );
 
             if ($stmt === false) {
@@ -109,7 +134,7 @@ class DatabaseRateLimiter implements RateLimiterInterface
             $row = $result->fetch_assoc();
             $stmt->close();
 
-            return is_array($row) && isset($row['cnt']) && is_numeric($row['cnt']) ? (int) $row['cnt'] : 0;
+            return is_array($row) && isset($row['hits']) && is_numeric($row['hits']) ? (int) $row['hits'] : null;
         } catch (\mysqli_sql_exception $exception) {
             error_log('PHP-Shield DatabaseRateLimiter: ' . $exception->getMessage());
 
@@ -117,32 +142,21 @@ class DatabaseRateLimiter implements RateLimiterInterface
         }
     }
 
-    private function recordHit(string $key): void
+    private function storageKey(string $key): string
     {
-        try {
-            $stmt = $this->db->prepare('INSERT INTO php_shield_rate_limit (rate_key, created_at) VALUES (?, NOW())');
-
-            if ($stmt === false) {
-                return;
-            }
-
-            $stmt->bind_param('s', $key);
-            $stmt->execute();
-            $stmt->close();
-        } catch (\mysqli_sql_exception $exception) {
-            error_log('PHP-Shield DatabaseRateLimiter: ' . $exception->getMessage());
-        }
+        return strlen($key) > self::MAX_KEY_LENGTH ? 'h:' . sha1($key) : $key;
     }
 
     private function ensureTable(): void
     {
         try {
             $this->db->query(
-                'CREATE TABLE IF NOT EXISTS php_shield_rate_limit (
-                    id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
-                    rate_key VARCHAR(255) NOT NULL,
-                    created_at DATETIME NOT NULL,
-                    KEY idx_key_time (rate_key, created_at)
+                'CREATE TABLE IF NOT EXISTS ' . self::TABLE . ' (
+                    rate_key VARCHAR(191) NOT NULL PRIMARY KEY,
+                    window_start BIGINT UNSIGNED NOT NULL,
+                    hits INT UNSIGNED NOT NULL DEFAULT 0,
+                    updated_at DATETIME NOT NULL,
+                    KEY idx_window_start (window_start)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
             );
         } catch (\mysqli_sql_exception $exception) {

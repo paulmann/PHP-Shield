@@ -9,7 +9,7 @@
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
 [![PHP Version](https://img.shields.io/badge/php-8.1--8.5-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-120-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-184-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
@@ -239,14 +239,14 @@ php tools/live-abuseipdb.php 8.8.8.8
 
 | नियम | श्रेणी | स्कोर | टिप्पणियाँ |
 |---|---|---|---|
-| `sql_injection` | इंजेक्शन | 25–80 | `UNION SELECT`, स्टैक्ड क्वेरी, `SLEEP`, टॉटोलॉजी |
-| `xss` | xss | 40–90 | script/iframe/object टैग, इवेंट हैंडलर, `javascript:` |
-| `command_injection` | इंजेक्शन | 60–85 | `system()` फ़ैमिली, कमांड में पाइप, कमांड बैकटिक |
-| `path_traversal` | पाथ | 60–95 | बार-बार `../`, `/etc/passwd`, `.ssh`, `/proc/self` |
-| `file_inclusion` | इन्क्लूज़न | 60–85 | रिमोट इन्क्लूड, `php://` रैपर |
-| `suspicious_header` | हेडर | 60–70 | स्कैनर User-Agent (sqlmap, nikto, nmap, …) |
+| `sql_injection` | इंजेक्शन | 25–80 | `UNION SELECT`, स्टैक्ड क्वेरी, `SLEEP`, `WAITFOR`, टॉटोलॉजी, कमेंट/`CHAR()`/`CONCAT()` ओब्फ़स्केशन |
+| `xss` | xss | 40–90 | script/iframe/object टैग, `on*` हैंडलर, `javascript:`/`data:` URI, `srcdoc` |
+| `command_injection` | इंजेक्शन | 60–85 | `system()` फ़ैमिली, सेपरेटर/न्यूलाइन, `$()`, `${IFS}`, पाइप, बैकटिक, Windows शेल |
+| `path_traversal` | पाथ | 60–95 | बार-बार `../`, `/etc/passwd`, `.ssh`, `/proc/self`, एनकोडेड ट्रैवर्सल, `.htaccess` |
+| `file_inclusion` | इन्क्लूज़न | 60–90 | रिमोट इन्क्लूड, `php://`, `data://`, `expect://`, `phar://`, `zip://` रैपर |
+| `suspicious_header` | हेडर | 60–70 | स्कैनर User-Agent (sqlmap, nikto, nmap, nuclei, ffuf, …) |
 
-वैल्यू दो तरह से स्कैन होती हैं — जैसी मिली वैसी और URL डिकोडिंग के बाद — साथ ही रॉ `REQUEST_URI` भी, इसलिए `%3Cscript%3E` भी पकड़ा जाता है। प्रति नियम और प्रति फ़ील्ड एक ही फ़ाइंडिंग दर्ज होती है, इसलिए दो बार एनकोड किया गया पेलोड अपना स्कोर नहीं बढ़ा सकता।
+वैल्यू जैसी मिली वैसी और तीन डिकोडिंग दौर तक (URL डिकोडिंग, `stripslashes`, HTML एंटिटी, NUL हटाना) स्कैन होती हैं, साथ ही पैरामीटर नाम, रॉ `REQUEST_URI`, रॉ बॉडी/JSON (अधिकतम `max_body_scan_bytes`) और `scan_headers` में दिए हेडर भी। प्रति नियम और प्रति फ़ील्ड एक ही फ़ाइंडिंग दर्ज होती है, इसलिए दो बार एनकोड किया गया पेलोड अपना स्कोर नहीं बढ़ा सकता।
 
 ### कस्टम नियम
 
@@ -291,7 +291,7 @@ RuleFactory::register('my_rule', MyRule::class);
 
 | बैकएंड | गिनती कैसे होती है | कब इस्तेमाल करें |
 |---|---|---|
-| `DatabaseRateLimiter` | `php_shield_rate_limit` पर दो स्टेटमेंट (काउंट, इंसर्ट) | कम और मध्यम ट्रैफ़िक; `prune()` को शेड्यूल पर कॉल कीजिए |
+| `DatabaseRateLimiter` | `php_shield_rate_counters` पर एक परमाणु फ़िक्स्ड-विंडो काउंटर (प्रति कुंजी और विंडो एक पंक्ति) | कम और मध्यम ट्रैफ़िक; `prune()` को शेड्यूल पर कॉल कीजिए |
 | `RedisRateLimiter` | एटॉमिक `INCR` + `EXPIRE` | समवर्ती ट्रैफ़िक; Redis न मिले तो fail-open होता है और लॉग लिखता है |
 
 डिफ़ॉल्ट सीमाएँ प्रति पता और एंडपॉइंट 60/मिनट, 1 000/घंटा और 10 000/दिन हैं। दोनों बैकएंड `RateLimiterInterface` लागू करते हैं, इसलिए मौजूदा लिमिटर भी जोड़ा जा सकता है।
@@ -319,16 +319,20 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 जब फेल्ड-अटेम्प्ट काउंटर `max_failed_attempts` (25) तक पहुँचता है, तो उस पते से अगली रिक्वेस्ट एक बार ब्लॉक होती है और काउंटर साफ़ कर दिया जाता है।
 
-टेबल: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_limit`, `php_shield_ip_reputation`. सभी एक्सपायरी डेटाबेस ही गिनता है (`NOW()`, `DATE_ADD`), इसलिए PHP और MySQL के टाइम ज़ोन का फ़र्क़ ताज़ा ब्लॉक को एक्सपायर नहीं कर सकता।
+टेबल: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. सभी एक्सपायरी डेटाबेस ही गिनता है (`NOW()`, `DATE_ADD`), इसलिए PHP और MySQL के टाइम ज़ोन का फ़र्क़ ताज़ा ब्लॉक को एक्सपायर नहीं कर सकता।
 
 ## एडमिन डैशबोर्ड
 
 `public/admin/index.php` — आँकड़े, सक्रिय ब्लॉक, मैन्युअल ब्लॉक/अनब्लॉक, मास्क किया गया कॉन्फ़िगरेशन।
 
-- हर स्टेट बदलने वाले फ़ॉर्म में प्रति-सेशन anti-CSRF टोकन होता है;
-- लॉगिन रेट-लिमिटेड है (5 फेल → 5 मिनट लॉकआउट), लॉगिन पर सेशन आईडी फिर से बनाई जाती है;
-- सेशन कुकी `HttpOnly`, `SameSite=Strict` और HTTPS पर `Secure` होती है;
-- कॉन्फ़िगरेशन डंप रेंडर होने से पहले पासवर्ड, टोकन और कीज़ को मास्क कर देता है।
+- हर POST, लॉगिन सहित, प्रति-सेशन anti-CSRF टोकन लेता है जो हर सफल स्टेट बदलाव के बाद बदल जाता है;
+- लॉगिन IP के हिसाब से रेट लिमिटर (`admin.login_limit` / `admin.login_window`) और सेशन के हिसाब से सीमित है (5 फेल → 5 मिनट लॉकआउट); लॉगिन पर सेशन आईडी फिर से बनाई जाती है;
+- सेशन कुकी `HttpOnly`, `SameSite=Strict` और HTTPS पर `Secure` होती है, स्ट्रिक्ट सेशन मोड चालू रहता है;
+- कॉन्फ़िगरेशन डंप रेंडर होने से पहले पासवर्ड, टोकन और कीज़ को मास्क कर देता है;
+- वैकल्पिक TOTP 2FA (`admin.totp_secret`, RFC 6238, 30 सेकंड, 6 अंक) कॉन्फ़िगर होने पर लागू होता है;
+- एडमिन क्रियाएँ (लॉगिन, लॉगआउट, ब्लॉक, अनब्लॉक) `admin_*` रिकॉर्ड के रूप में इंसिडेंट जर्नल में लिखी जाती हैं और डैशबोर्ड पर दिखती हैं;
+- पैनल को `DB_HOST`, `DB_USER`, `DB_PASS` और `DB_NAME` पर्यावरण से चाहिए (किसी `root` या खाली पासवर्ड पर फ़ॉलबैक नहीं);
+- **IP allowlist** (`admin.allowed_ips`, **डिफ़ॉल्ट रूप से बंद** और पैनल में चेतावनी के रूप में दिखता है) पैनल को ज्ञात नेटवर्क तक सीमित कर सकता है; सूची से बाहर का पता डैशबोर्ड द्वारा डेटाबेस कनेक्शन खोलने से पहले `403` पाता है।
 
 हैश बनाइए और एंडपॉइंट को वेब सर्वर स्तर पर भी सुरक्षित कीजिए:
 
@@ -371,7 +375,7 @@ src/
 ## परीक्षण
 
 ```bash
-composer test          # PHPUnit, 120 tests, no database needed
+composer test          # PHPUnit, 184 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
@@ -388,10 +392,10 @@ CI, PHP 8.1 – 8.5 पर PHPUnit, PHPStan level max, कोडिंग स्
 
 1. कुछ दिनों तक `monitor` मोड में चलाइए।
 2. `php_shield_incidents` पढ़िए और `block_threshold` ट्यून कीजिए / शोर मचाने वाले नियम बंद कीजिए।
-3. `migrations/schema.sql` लगाइए और `auto_migrate` को `false` कर दीजिए।
+3. `migrations/schema.sql` लगाइए और `auto_migrate` को `false` कर दीजिए — `config/production.php` एक प्रीसेट है जो एडमिन और प्रॉक्सी सेटिंग पर्यावरण से भी पढ़ता है।
 4. समवर्ती ट्रैफ़िक के लिए रेट लिमिटर को Redis पर बदलिए।
 5. अगर आप रिवर्स प्रॉक्सी के पीछे हैं तो `trusted_proxies` भरिए — फ़ॉरवर्डेड हेडर **केवल** उन्हीं पतों से माने जाते हैं, और चेन दाएँ से बाएँ पढ़ी जाती है।
-6. एडमिन डैशबोर्ड सुरक्षित कीजिए; मज़बूत पासवर्ड हैश सेट कीजिए।
+6. एडमिन डैशबोर्ड सुरक्षित कीजिए; मज़बूत पासवर्ड हैश सेट कीजिए, `admin.allowed_ips` भरिए, `admin.totp_secret` पर विचार कीजिए, और डेटाबेस क्रेडेंशियल केवल `DB_*` पर्यावरण चर से दीजिए।
 7. `cleanup()` (रिटेंशन) और `DatabaseRateLimiter::prune()` को शेड्यूल कीजिए।
 8. AbuseIPDB.com के साथ `ip_reputation` चालू कीजिए, AbuseIPDB.ru को फ़ॉलबैक रखिए।
 9. रिक्वेस्ट के शुरू में ही `SecurityHeaders::send()` जोड़िए।

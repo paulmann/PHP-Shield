@@ -9,7 +9,7 @@
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
 [![PHP Version](https://img.shields.io/badge/php-8.1--8.5-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-120-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-184-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
@@ -239,14 +239,14 @@ php tools/live-abuseipdb.php 8.8.8.8
 
 | 规则 | 类别 | 分值 | 说明 |
 |---|---|---|---|
-| `sql_injection` | 注入 | 25–80 | `UNION SELECT`、堆叠查询、`SLEEP`、恒真条件 |
-| `xss` | xss | 40–90 | script/iframe/object 标签、事件处理器、`javascript:` |
-| `command_injection` | 注入 | 60–85 | `system()` 系列函数、管道到命令、命令反引号 |
-| `path_traversal` | 路径 | 60–95 | 重复的 `../`、`/etc/passwd`、`.ssh`、`/proc/self` |
-| `file_inclusion` | 包含 | 60–85 | 远程包含、`php://` 包装器 |
-| `suspicious_header` | 请求头 | 60–70 | 扫描器 User-Agent（sqlmap、nikto、nmap 等） |
+| `sql_injection` | 注入 | 25–80 | `UNION SELECT`、堆叠查询、`SLEEP`、`WAITFOR`、恒真条件、注释/`CHAR()`/`CONCAT()` 混淆 |
+| `xss` | xss | 40–90 | script/iframe/object 标签、`on*` 事件处理器、`javascript:`/`data:` URI、`srcdoc` |
+| `command_injection` | 注入 | 60–85 | `system()` 系列函数、分隔符/换行、`$()`、`${IFS}`、管道、反引号、Windows shell |
+| `path_traversal` | 路径 | 60–95 | 重复的 `../`、`/etc/passwd`、`.ssh`、`/proc/self`、编码穿越、`.htaccess` |
+| `file_inclusion` | 包含 | 60–90 | 远程包含、`php://`、`data://`、`expect://`、`phar://`、`zip://` 包装器 |
+| `suspicious_header` | 请求头 | 60–70 | 扫描器 User-Agent（sqlmap、nikto、nmap、nuclei、ffuf 等） |
 
-值会同时以接收到的原始形式、URL 解码后的形式以及原始 `REQUEST_URI` 进行扫描，因此 `%3Cscript%3E` 也能被捕获。每条规则对每个字段只记录一次命中，所以二次编码的载荷无法虚增自己的分值。
+值会以原始形式以及最多三轮解码后的形式进行扫描（URL 解码、`stripslashes`、HTML 实体、去除 NUL），同时扫描参数名、原始 `REQUEST_URI`、原始请求体/JSON（最多 `max_body_scan_bytes`）以及 `scan_headers` 中列出的请求头。每条规则对每个字段只记录一次命中，所以二次编码的载荷无法虚增自己的分值。
 
 ### 自定义规则
 
@@ -291,7 +291,7 @@ RuleFactory::register('my_rule', MyRule::class);
 
 | 后端 | 计数方式 | 适用场景 |
 |---|---|---|
-| `DatabaseRateLimiter` | 在 `php_shield_rate_limit` 上执行两条语句（计数、插入） | 低到中等流量；需要按计划调用 `prune()` |
+| `DatabaseRateLimiter` | 在 `php_shield_rate_counters` 上使用单个原子固定窗口计数器（每个键和窗口一行） | 低到中等流量；需要按计划调用 `prune()` |
 | `RedisRateLimiter` | 原子 `INCR` + `EXPIRE` | 高并发流量；Redis 不可达时失败开放并记录日志 |
 
 默认限制为每个地址、每个端点 60 次/分钟、1 000 次/小时和 10 000 次/天。两个后端都实现了 `RateLimiterInterface`，因此可以接入已有的限流器。
@@ -319,16 +319,20 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 当失败尝试计数器达到 `max_failed_attempts`（25）时，来自该地址的下一个请求会被封禁一次，随后计数器清零。
 
-数据表：`php_shield_ip_blocks`、`php_shield_incidents`、`php_shield_failed_attempts`、`php_shield_rate_limit`、`php_shield_ip_reputation`。所有过期时间都由数据库计算（`NOW()`、`DATE_ADD`），因此 PHP 与 MySQL 之间的时区差异不会让刚建立的封禁提前失效。
+数据表：`php_shield_ip_blocks`、`php_shield_incidents`、`php_shield_failed_attempts`、`php_shield_rate_counters`、`php_shield_ip_reputation`、`php_shield_reputation_queue`。所有过期时间都由数据库计算（`NOW()`、`DATE_ADD`），因此 PHP 与 MySQL 之间的时区差异不会让刚建立的封禁提前失效。
 
 ## 管理后台
 
 `public/admin/index.php`——统计信息、当前生效的封禁、手动封禁/解封、脱敏后的配置。
 
-- 每个会改变状态的表单都带有按会话生成的防 CSRF 令牌；
-- 登录受速率限制（5 次失败 → 锁定 5 分钟），登录时会重新生成会话 ID；
-- 会话 Cookie 设置了 `HttpOnly`、`SameSite=Strict`，在 HTTPS 下为 `Secure`；
-- 配置导出在渲染前会对密码、令牌和密钥做脱敏处理。
+- 每个 POST（包括登录）都带有按会话生成的防 CSRF 令牌，并在每次成功改变状态后轮换；
+- 登录按 IP 通过限流器（`admin.login_limit` / `admin.login_window`）以及按会话限流（5 次失败 → 锁定 5 分钟）；登录时会重新生成会话 ID；
+- 会话 Cookie 设置了 `HttpOnly`、`SameSite=Strict`，在 HTTPS 下为 `Secure`，并启用了严格会话模式；
+- 配置导出在渲染前会对密码、令牌和密钥做脱敏处理；
+- 配置了可选的 TOTP 两步验证（`admin.totp_secret`，RFC 6238，30 秒，6 位）时会强制校验；
+- 管理员操作（登录、退出、封禁、解封）会以 `admin_*` 记录写入事件日志并显示在面板中；
+- 面板要求从环境读取 `DB_HOST`、`DB_USER`、`DB_PASS` 和 `DB_NAME`（不回退到 `root` 或空密码）；
+- **IP 允许列表**（`admin.allowed_ips`，**默认关闭**并在面板中显示警告）可将面板限制在已知网络内；列表之外的地址会在面板连接数据库之前收到 `403`。
 
 生成密码哈希，并在 Web 服务器层面也对该端点加以保护：
 
@@ -371,7 +375,7 @@ src/
 ## 测试
 
 ```bash
-composer test          # PHPUnit, 120 tests, no database needed
+composer test          # PHPUnit, 184 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 
@@ -388,10 +392,10 @@ CI 会运行 PHP 8.1 – 8.5、PHPUnit、PHPStan 最高级别、编码规范检�
 
 1. 先在 `monitor` 模式下运行几天。
 2. 查看 `php_shield_incidents`，调整 `block_threshold` / 关闭噪音较大的规则。
-3. 执行 `migrations/schema.sql`，并把 `auto_migrate` 设为 `false`。
+3. 执行 `migrations/schema.sql`，并把 `auto_migrate` 设为 `false`——`config/production.php` 是预设配置，还会从环境读取管理和代理设置。
 4. 面向高并发流量时，把速率限制器切换为 Redis。
 5. 如果位于反向代理之后，请填写 `trusted_proxies`——转发头**仅**从这些地址采信，且链是从右向左读取的。
-6. 保护管理后台；设置一个强密码哈希。
+6. 保护管理后台；设置强密码哈希，填写 `admin.allowed_ips`，考虑配置 `admin.totp_secret`，并仅通过 `DB_*` 环境变量提供数据库凭据。
 7. 为 `cleanup()`（保留期清理）和 `DatabaseRateLimiter::prune()` 安排定时任务。
 8. 通过 AbuseIPDB.com 启用 `ip_reputation`，把 AbuseIPDB.ru 留作回退。
 9. 在请求处理的早期加入 `SecurityHeaders::send()`。

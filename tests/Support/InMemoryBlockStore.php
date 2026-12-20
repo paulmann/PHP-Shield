@@ -51,11 +51,15 @@ final class InMemoryBlockStore implements BlockStoreInterface, FailedAttemptStor
         string $type = 'temporary',
         string $severity = 'medium'
     ): void {
+        if ($type !== 'permanent' && ($durationSeconds === null || $durationSeconds <= 0)) {
+            $durationSeconds = 3600;
+        }
+
         $this->blocks[$ip] = [
             'type' => $type,
             'severity' => $severity,
             'reason' => $reason,
-            'expiresAt' => $durationSeconds !== null && $durationSeconds > 0 ? time() + $durationSeconds : null,
+            'expiresAt' => $type === 'permanent' || $durationSeconds === null ? null : time() + $durationSeconds,
         ];
     }
 

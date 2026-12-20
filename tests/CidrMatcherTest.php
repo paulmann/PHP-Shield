@@ -44,4 +44,24 @@ class CidrMatcherTest extends TestCase
         $this->assertFalse(CidrMatcher::ipInRange('not-an-ip', '10.0.0.0/8'));
         $this->assertFalse(CidrMatcher::ipInRange('10.0.0.1', 'invalid'));
     }
+
+    public function testRangeValidation(): void
+    {
+        $this->assertTrue(CidrMatcher::isValidRange('10.0.0.0/8'));
+        $this->assertTrue(CidrMatcher::isValidRange('10.0.0.1'));
+        $this->assertTrue(CidrMatcher::isValidRange('2001:db8::/32'));
+        $this->assertFalse(CidrMatcher::isValidRange('10.0.0.0/33'));
+        $this->assertFalse(CidrMatcher::isValidRange('2001:db8::/129'));
+        $this->assertFalse(CidrMatcher::isValidRange('10.0.0.0/abc'));
+        $this->assertFalse(CidrMatcher::isValidRange('not-an-ip'));
+        $this->assertFalse(CidrMatcher::isValidRange(''));
+    }
+
+    public function testWildcardRangeDetection(): void
+    {
+        $this->assertTrue(CidrMatcher::isWildcardRange('0.0.0.0/0'));
+        $this->assertTrue(CidrMatcher::isWildcardRange('::/0'));
+        $this->assertFalse(CidrMatcher::isWildcardRange('10.0.0.0/8'));
+        $this->assertFalse(CidrMatcher::isWildcardRange('10.0.0.1'));
+    }
 }

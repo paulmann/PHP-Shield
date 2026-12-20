@@ -36,7 +36,8 @@ Consequences worth knowing:
 - `per_run` caps the calls per worker run, so the daily quota is spent gradually;
 - a failed lookup stays in the queue with `retry_after` backoff instead of being dropped;
 - if the worker does not run, nothing breaks: the shield keeps working with the local rules and the
-  queue simply grows.
+  queue grows up to `max_queue` (10 000 by default) — further addresses are dropped instead of
+  growing it without bound.
 
 ## Configuration
 
@@ -51,6 +52,7 @@ $config['ip_reputation'] = [
     'timeout' => 2,        // sync mode only
     'queue_batch' => 50,   // addresses claimed per worker run
     'per_run' => 100,      // lookups per worker run (quota guard)
+    'max_queue' => 10000,  // hard cap on the waiting queue; 0 = unlimited
     'retry_after' => 300,  // retry delay after a failed lookup
     'circuit_breaker' => ['failures' => 5, 'cooldown' => 120],
     'providers' => [
@@ -90,6 +92,8 @@ In `monitor` mode a high score is journaled and the request still passes.
   nothing is retried in-process: every following lookup waits instead of burning the remaining quota.
 - **Circuit breaker.** After `circuit_breaker.failures` consecutive errors a provider is skipped for
   `cooldown` seconds, then tried again.
+- **Queue cap.** `max_queue` bounds the waiting queue, so rotating source addresses cannot grow the
+  table without limit between worker runs.
 - **Fail open.** A timeout, a 5xx or a rejected key never blocks a visitor — the shield continues with
   local rules and journals the outage.
 
