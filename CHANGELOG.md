@@ -5,6 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 
 ## [Unreleased]
 
+### Fixed
+
+#### Security audit remediation
+
+- **V-01** — forwarded-header incidents now record the resolved client IP together with the raw transport `REMOTE_ADDR` (`context.remote_addr`); malformed X-Forwarded-For hops stop the right-to-left walk instead of being skipped.
+
 ## [2.2.0] - 2026-12-20
 
 ### Added

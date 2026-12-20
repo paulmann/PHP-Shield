@@ -103,7 +103,7 @@ final class Shield
             return self::deny(403, 'ip_blocked', 'This address is blocked by the request firewall.');
         }
 
-        $failedAttempts = $this->escalateFailedAttempts($ip, $userId);
+        $failedAttempts = $this->escalateFailedAttempts($ip, $userId, $server);
 
         if ($failedAttempts !== null) {
             return $failedAttempts;
@@ -111,13 +111,13 @@ final class Shield
 
         $mode = $this->config->mode();
 
-        $rateDecision = $this->inspectRateLimits($ip, $endpoint, $mode, $userId);
+        $rateDecision = $this->inspectRateLimits($ip, $endpoint, $mode, $userId, $server);
 
         if ($rateDecision !== null) {
             return $rateDecision;
         }
 
-        $reputationDecision = $this->inspectReputation($ip, $mode, $userId);
+        $reputationDecision = $this->inspectReputation($ip, $mode, $userId, $server);
 
         if ($reputationDecision !== null) {
             return $reputationDecision;
@@ -126,7 +126,7 @@ final class Shield
         if ($this->config->bool('enable_content_scanning', true)) {
             $scanData = $this->appendRawBody($this->scanPayload($requestData, $server), $rawBody);
             $threats = $this->scanData($scanData);
-            $decision = $this->judgeThreats($threats, $ip, $mode, $userId, $requestData);
+            $decision = $this->judgeThreats($threats, $ip, $mode, $userId, $requestData, $server);
 
             if ($decision !== null) {
                 return $decision;
@@ -220,9 +220,10 @@ final class Shield
     }
 
     /**
+     * @param array<string, mixed> $server
      * @return array{blocked: bool, status: int, reason: string, detail: string, score: int, findings: list<string>}|null
      */
-    private function escalateFailedAttempts(string $ip, ?int $userId): ?array
+    private function escalateFailedAttempts(string $ip, ?int $userId, array $server): ?array
     {
         $max = $this->middleware->maxFailedAttempts();
 
@@ -237,7 +238,7 @@ final class Shield
             'too_many_failures',
             "Blocked after {$max} failed attempts",
             SecurityMiddleware::SEVERITY_HIGH,
-            [],
+            $this->incidentContext([], $server, $ip),
             $userId
         );
 
@@ -245,9 +246,10 @@ final class Shield
     }
 
     /**
+     * @param array<string, mixed> $server
      * @return array{blocked: bool, status: int, reason: string, detail: string, score: int, findings: list<string>}|null
      */
-    private function inspectRateLimits(string $ip, string $endpoint, string $mode, ?int $userId): ?array
+    private function inspectRateLimits(string $ip, string $endpoint, string $mode, ?int $userId, array $server): ?array
     {
         foreach ($this->config->rateLimits() as $name => $limit) {
             if ($this->rateLimiter->allow("rate:{$ip}:{$endpoint}:{$name}", $limit['limit'], $limit['window'])) {
@@ -260,7 +262,7 @@ final class Shield
                     'rate_limit',
                     "Rate limit '{$name}' exceeded",
                     SecurityMiddleware::SEVERITY_MEDIUM,
-                    ['endpoint' => $endpoint],
+                    $this->incidentContext(['endpoint' => $endpoint], $server, $ip),
                     $userId
                 );
             }
@@ -283,9 +285,10 @@ final class Shield
     }
 
     /**
+     * @param array<string, mixed> $server
      * @return array{blocked: bool, status: int, reason: string, detail: string, score: int, findings: list<string>}|null
      */
-    private function inspectReputation(string $ip, string $mode, ?int $userId): ?array
+    private function inspectReputation(string $ip, string $mode, ?int $userId, array $server): ?array
     {
         if (!$this->reputation instanceof ReputationChecker || !$this->reputation->isEnabled()) {
             return null;
@@ -310,7 +313,7 @@ final class Shield
                     'ip_reputation',
                     "Abuse confidence score {$score} from {$reputation->provider}",
                     $severity,
-                    $reputation->toArray(),
+                    $this->incidentContext($reputation->toArray(), $server, $ip),
                     $userId
                 );
             }
@@ -336,7 +339,7 @@ final class Shield
                 'ip_reputation_flag',
                 "Abuse confidence score {$score} from {$reputation->provider}",
                 SecurityMiddleware::SEVERITY_LOW,
-                $reputation->toArray(),
+                $this->incidentContext($reputation->toArray(), $server, $ip),
                 $userId
             );
         }
@@ -347,10 +350,17 @@ final class Shield
     /**
      * @param list<array<string, mixed>> $threats
      * @param array<string, mixed> $requestData
+     * @param array<string, mixed> $server
      * @return array{blocked: bool, status: int, reason: string, detail: string, score: int, findings: list<string>}|null
      */
-    private function judgeThreats(array $threats, string $ip, string $mode, ?int $userId, array $requestData): ?array
-    {
+    private function judgeThreats(
+        array $threats,
+        string $ip,
+        string $mode,
+        ?int $userId,
+        array $requestData,
+        array $server
+    ): ?array {
         if ($threats === []) {
             return null;
         }
@@ -378,11 +388,11 @@ final class Shield
 
         $blockThreshold = $this->config->nonNegativeInt('block_threshold', 50);
         $challengeThreshold = $this->config->nonNegativeInt('challenge_threshold', 30);
-        $context = [
+        $context = $this->incidentContext([
             'threats' => $this->sanitizeThreats($threats),
             'payload' => PayloadRedactor::redact($requestData),
             'score' => $score,
-        ];
+        ], $server, $ip);
 
         if ($score >= $blockThreshold) {
             if ($mode !== 'monitor' || $this->canJournal($ip)) {
@@ -470,7 +480,7 @@ final class Shield
                         'suspicious_ua',
                         $description,
                         SecurityMiddleware::SEVERITY_MEDIUM,
-                        ['ua' => mb_substr($userAgent, 0, 120)],
+                        $this->incidentContext(['ua' => mb_substr($userAgent, 0, 120)], $server, $ip),
                         $userId
                     );
                 }
@@ -507,7 +517,7 @@ final class Shield
             return null;
         }
 
-        return $this->judgeThreats($this->scanData($scanValues), $ip, $mode, $userId, $scanValues);
+        return $this->judgeThreats($this->scanData($scanValues), $ip, $mode, $userId, $scanValues, $server);
     }
 
     /**
@@ -699,6 +709,28 @@ final class Shield
         $window = max(1, $this->config->nonNegativeInt('incident_throttle_seconds', 600));
 
         return $this->middleware->recentIncidentCount($ip, $window) === 0;
+    }
+
+    /**
+     * Keep the resolved address (used as the incident's IP column) together
+     * with the raw transport peer, so a forwarded-header mismatch stays visible.
+     *
+     * @param array<string, mixed> $context
+     * @param array<string, mixed> $server
+     * @return array<string, mixed>
+     */
+    private function incidentContext(array $context, array $server, string $ip): array
+    {
+        $remoteAddr = $server['REMOTE_ADDR'] ?? '';
+
+        if (is_int($remoteAddr)) {
+            $remoteAddr = (string) $remoteAddr;
+        }
+
+        $context['client_ip'] = $ip;
+        $context['remote_addr'] = is_string($remoteAddr) ? $remoteAddr : '';
+
+        return $context;
     }
 
     /**

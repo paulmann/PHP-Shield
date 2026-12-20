@@ -54,16 +54,8 @@ class IpResolver
 
         $chain = $this->forwardedChain($server);
 
-        // Right to left: the closest hop that is not one of our proxies is the client.
-        for ($i = count($chain) - 1; $i >= 0; $i--) {
-            if (!$this->isTrustedProxy($chain[$i])) {
-                return $chain[$i];
-            }
-        }
-
         if ($chain !== []) {
-            // Every hop is a trusted proxy: the left-most entry is our best guess.
-            return $chain[0];
+            return $this->resolveForwardedChain($chain, $remoteAddr);
         }
 
         $realIp = $this->normalize($this->read($server, self::HEADER_REAL_IP));
@@ -87,17 +79,38 @@ class IpResolver
             return [];
         }
 
-        $chain = [];
-
         foreach (explode(',', $raw) as $part) {
-            $candidate = $this->normalize($part);
-
-            if (filter_var($candidate, FILTER_VALIDATE_IP) !== false) {
-                $chain[] = $candidate;
-            }
+            // Keep malformed and empty entries: they are not trusted hops and
+            // must stop the right-to-left walk instead of being silently skipped.
+            $chain[] = $this->normalize($part);
         }
 
         return $chain;
+    }
+
+    /**
+     * Walk the chain right to left. An address is accepted only when every
+     * hop to its right is a trusted proxy. If a malformed hop sits to the
+     * right of a candidate, the chain cannot be trusted and REMOTE_ADDR wins.
+     *
+     * @param list<string> $chain
+     */
+    private function resolveForwardedChain(array $chain, string $remoteAddr): string
+    {
+        for ($i = count($chain) - 1; $i >= 0; $i--) {
+            $hop = $chain[$i];
+
+            if (filter_var($hop, FILTER_VALIDATE_IP) === false) {
+                return $this->asValidIp($remoteAddr);
+            }
+
+            if (!$this->isTrustedProxy($hop)) {
+                return $hop;
+            }
+        }
+
+        // Every hop is a trusted proxy: the left-most entry is our best guess.
+        return $chain[0];
     }
 
     /**

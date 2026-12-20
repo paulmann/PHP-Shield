@@ -78,6 +78,31 @@ class IpResolverTest extends TestCase
         $this->assertSame('198.51.100.7', $resolver->resolve($server));
     }
 
+    public function testMultiHopChainWithUntrustedLeftHopIsNotHonored(): void
+    {
+        $resolver = new IpResolver(['10.0.0.0/8', '192.0.2.0/24']);
+        $server = [
+            'REMOTE_ADDR' => '10.0.0.5',
+            // The client prepended 198.51.100.99. Two proxies appended their
+            // peers; the right-most untrusted hop is the actual client.
+            'HTTP_X_FORWARDED_FOR' => '198.51.100.99, 203.0.113.44, 192.0.2.10',
+        ];
+
+        $this->assertSame('203.0.113.44', $resolver->resolve($server));
+    }
+
+    public function testMalformedHopToTheRightBreaksTheChain(): void
+    {
+        $resolver = new IpResolver(['10.0.0.0/8']);
+        $server = [
+            'REMOTE_ADDR' => '10.0.0.5',
+            // 198.51.100.7 has a non-IP hop between it and the trusted edge.
+            'HTTP_X_FORWARDED_FOR' => '198.51.100.7, not-an-ip, 10.0.0.4',
+        ];
+
+        $this->assertSame('10.0.0.5', $resolver->resolve($server));
+    }
+
     public function testFallsBackToLeftmostWhenEveryHopIsTrusted(): void
     {
         $resolver = new IpResolver(['10.0.0.0/8']);

@@ -41,6 +41,38 @@ class ShieldTest extends TestCase
         $this->assertSame([], $this->store->incidents);
     }
 
+    public function testIncidentContextKeepsResolvedIpAndRawRemoteAddr(): void
+    {
+        $decision = $this->shield([
+            'mode' => 'block',
+            'trusted_proxies' => ['10.0.0.0/8'],
+            'trusted_ips' => [],
+        ])->inspect(
+            ['q' => '<script>alert(1)</script>'],
+            ['REMOTE_ADDR' => '10.0.0.5', 'HTTP_X_FORWARDED_FOR' => '203.0.113.44']
+        );
+
+        $this->assertTrue($decision['blocked']);
+        $incident = $this->store->incidents[0];
+        $this->assertSame('203.0.113.44', $incident['ip']);
+        $this->assertSame('203.0.113.44', $incident['context']['client_ip']);
+        $this->assertSame('10.0.0.5', $incident['context']['remote_addr']);
+    }
+
+    public function testRateLimitIncidentAlsoKeepsRawRemoteAddr(): void
+    {
+        $this->limiter->allow = false;
+
+        $this->shield([
+            'mode' => 'monitor',
+            'trusted_proxies' => ['10.0.0.0/8'],
+            'trusted_ips' => [],
+        ])->inspect([], ['REMOTE_ADDR' => '10.0.0.5', 'HTTP_X_FORWARDED_FOR' => '203.0.113.44']);
+
+        $this->assertSame('10.0.0.5', $this->store->incidents[0]['context']['remote_addr']);
+        $this->assertSame('203.0.113.44', $this->store->incidents[0]['context']['client_ip']);
+    }
+
     public function testRejectsPermanentlyBlockedAddress(): void
     {
         $this->store->block('203.0.113.5', 'Known attacker', null, 'permanent', 'critical');
