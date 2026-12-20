@@ -594,34 +594,48 @@ final class Shield
             return [];
         }
 
+        $inputLength = strlen($value);
+        $budget = $inputLength * 4;
+        $usedBytes = $inputLength;
         /** @var list<string> $candidates */
         $candidates = [$value];
+        /** @var array<string, true> $seen */
+        $seen = [$value => true];
         /** @var list<string> $queue */
         $queue = [$value];
+        $head = 0;
         $steps = 0;
 
-        while ($queue !== [] && $steps < 24) {
-            $current = array_shift($queue);
+        while ($head < count($queue) && $steps < 24) {
+            $current = $queue[$head++];
             $steps++;
 
-            if (!is_string($current)) {
-                continue;
-            }
-
+            $withoutNul = str_replace("\0", '', $current);
             $variants = [
                 urldecode($current),
                 stripslashes($current),
                 html_entity_decode($current, ENT_QUOTES | ENT_HTML5, 'UTF-8'),
-                str_replace("\0", '', $current),
             ];
 
+            if ($withoutNul !== $current) {
+                $variants[] = $withoutNul;
+            }
+
             foreach ($variants as $variant) {
-                if ($variant === '' || in_array($variant, $candidates, true)) {
+                if ($variant === '' || $variant === $current || isset($seen[$variant])) {
                     continue;
                 }
 
+                $variantBytes = strlen($variant);
+
+                if ($usedBytes + $variantBytes > $budget) {
+                    continue;
+                }
+
+                $seen[$variant] = true;
                 $candidates[] = $variant;
                 $queue[] = $variant;
+                $usedBytes += $variantBytes;
             }
         }
 
