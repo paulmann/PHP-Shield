@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Deynekin\PhpShield\Tests;
 
 use Deynekin\PhpShield\Admin\AdminAccess;
+use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\Ip\IpResolver;
 use PHPUnit\Framework\TestCase;
 
@@ -84,9 +85,21 @@ class AdminAccessTest extends TestCase
 
     public function testInvalidAllowlistEntryIsRejectedLoudly(): void
     {
-        $this->expectException(\Deynekin\PhpShield\Exception\ConfigurationException::class);
+        $this->expectException(ConfigurationException::class);
 
         new AdminAccess(['admin' => ['allowed_ips' => ['not-a-cidr']]]);
+    }
+
+    public function testCatchAllAndUnspecifiedAllowlistEntriesAreRejected(): void
+    {
+        foreach (['0.0.0.0/0', '::/0', '0.0.0.0', '::'] as $entry) {
+            try {
+                new AdminAccess(['admin' => ['allowed_ips' => [$entry]]]);
+                $this->fail("The allowlist entry '{$entry}' must be rejected.");
+            } catch (ConfigurationException $exception) {
+                $this->assertStringContainsString('admin.allowed_ips', $exception->getMessage());
+            }
+        }
     }
 
     /**

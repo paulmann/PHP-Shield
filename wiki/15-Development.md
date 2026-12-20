@@ -18,7 +18,7 @@ PHP 8.5.14+ is required. Run the suite on PHP 8.5.14 before a release.
 
 | Gate | Command | What it proves |
 |---|---|---|
-| Unit tests | `composer test` | 277 tests, 752 assertions, no database |
+| Unit tests | `composer test` | 296 tests, 816 assertions, no database |
 | Static analysis | `composer phpstan` | level max, zero errors, `src` including `Admin` |
 | Coding standard | `composer cs-check` | one style, no debates |
 | Syntax | `php -l` over every file | nothing broken by a merge |
@@ -26,7 +26,7 @@ PHP 8.5.14+ is required. Run the suite on PHP 8.5.14 before a release.
 CI (`.github/workflows/ci.yml`) runs the first three on PHP 8.5.14, plus
 `composer validate --strict` and a syntax check of every PHP file. The malware scanner CLI is
 `php tools/malware-scan.php <path>` (read-only); the signed rule feed is refreshed with
-`php tools/rules-feed.php`. New tests cover GeoIP CSV lookup, signed rule-feed verification, WebAuthn ES256 registration/assertion, whitelisted-path canonicalisation and outbound-transport hardening.
+`php tools/rules-feed.php`. New tests cover GeoIP CSV lookup (including request-path cache reuse), signed rule-feed verification/caching, WebAuthn ES256 registration/assertion limits, whitelisted-path canonicalisation, outbound-transport hardening, admin authentication ordering, redirect sanitisation, ReDoS bounds, strict nested config types, NUL-safe malware scanning and IP-range canonicalisation.
 
 ## Integration checks
 

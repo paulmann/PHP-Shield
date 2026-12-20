@@ -4,7 +4,7 @@ PHP 8.5.14+ is required. These layers complement the request firewall and are di
 
 ## GeoIP country blocking
 
-`GeoIp\CsvCountryResolver` reads a UTF-8 CSV of `CIDR,ISO3166` rows (header allowed; for example a normalized export of MaxMind GeoLite2 Country data) and performs a binary-search lookup for IPv4 and IPv6.
+`GeoIp\CsvCountryResolver` reads a UTF-8 CSV of `CIDR,ISO3166` rows (header allowed; for example a normalized export of MaxMind GeoLite2 Country data) and performs a binary-search lookup for IPv4 and IPv6. Parsed ranges are cached in-process by path, mtime and size, so repeated `ShieldFactory::create()` calls on the same worker do not re-parse the database.
 
 ```php
 $config['geoip'] = [
@@ -49,11 +49,11 @@ $config['rule_feed'] = [
 ];
 ```
 
-Rule names that collide with built-in rules are ignored. A missing or invalid cache logs an error and leaves built-in rules active (fail open).
+Rule names that collide with built-in rules are ignored. A missing or invalid cache logs an error and leaves built-in rules active (fail open). Verified rules are cached in-process by path, mtime and size; the `sodium` extension is required when `rule_feed.enabled` is true and is checked at construction.
 
 ## WebAuthn / passkeys
 
-`Support\WebAuthn` is a server-side verifier for ES256 and RS256 passkeys. It builds creation/authentication options, verifies registration attestation objects (client data, RP ID hash, UP/AT flags, credential ID, COSE key), and verifies assertions including origin, challenge, signature and signature counter.
+`Support\WebAuthn` is a server-side verifier for ES256 and RS256 passkeys. It builds creation/authentication options, verifies registration attestation objects (client data, RP ID hash, UP/AT flags, credential ID, COSE key) with CBOR depth and payload-size limits, and verifies assertions including origin, challenge, signature and signature counter.
 
 ```php
 use Deynekin\PhpShield\Support\WebAuthn;

@@ -229,27 +229,51 @@ final class Config
     {
         $value = $this->raw($path);
 
-        return is_string($value) ? $value : $default;
+        if ($value === null) {
+            return $default;
+        }
+
+        if (is_string($value)) {
+            return $value;
+        }
+
+        if (is_int($value)) {
+            return (string) $value;
+        }
+
+        throw new ConfigurationException("Configuration key '{$path}' must be a string.");
     }
 
     public function nestedInt(string $path, int $default = 0): int
     {
         $value = $this->raw($path);
 
+        if ($value === null) {
+            return $default;
+        }
+
         if (is_int($value)) {
             return $value;
+        }
+
+        if (is_float($value) && $value === (float) (int) $value) {
+            return (int) $value;
         }
 
         if (is_string($value) && preg_match('/^\s*-?\d+\s*$/', $value) === 1) {
             return (int) trim($value);
         }
 
-        return $default;
+        throw new ConfigurationException("Configuration key '{$path}' must be an integer.");
     }
 
     public function nestedBool(string $path, bool $default = false): bool
     {
         $value = $this->raw($path);
+
+        if ($value === null) {
+            return $default;
+        }
 
         if (is_bool($value)) {
             return $value;
@@ -262,10 +286,12 @@ final class Config
         if (is_string($value)) {
             $parsed = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
 
-            return $parsed ?? $default;
+            if ($parsed !== null) {
+                return $parsed;
+            }
         }
 
-        return $default;
+        throw new ConfigurationException("Configuration key '{$path}' must be a boolean.");
     }
 
     /**

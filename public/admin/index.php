@@ -102,10 +102,7 @@ if (filter_var($config['admin']['reject_breached_passwords'] ?? false, FILTER_VA
 
 $dashboard = new AdminDashboard($store, $config, null, $limiter, $clientIp, $breachedPasswordChecker);
 
-$path = parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
-$self = is_string($path) && $path !== '' && str_starts_with($path, '/') && preg_match('/[\r\n\0]/', $path) !== 1
-    ? $path
-    : './';
+$self = AdminDashboard::safeRedirectPath((string) ($_SERVER['REQUEST_URI'] ?? ''));
 
 $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
 $action = isset($_POST['action']) && is_string($_POST['action']) ? $_POST['action'] : '';
@@ -159,6 +156,9 @@ if ($method === 'POST' && $action !== '') {
                 $error = 'Invalid credentials.';
             }
         }
+    } elseif (!$dashboard->isAuthenticated()) {
+        http_response_code(403);
+        $error = 'Authentication required.';
     } elseif ($action === 'logout') {
         $dashboard->logout();
         header('Location: ' . $self, true, 303);

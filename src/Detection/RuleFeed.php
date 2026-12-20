@@ -17,6 +17,13 @@ use Throwable;
  */
 final class RuleFeed
 {
+    private const MAX_CACHE_ENTRIES = 8;
+
+    /**
+     * @var array<string, list<DynamicRegexRule>>
+     */
+    private static array $ruleCache = [];
+
     public function __construct(
         private readonly string $feedUrl,
         private readonly string $cacheFile,
@@ -31,6 +38,10 @@ final class RuleFeed
             throw new ConfigurationException(
                 'Configuration keys rule_feed.url, rule_feed.cache_file and rule_feed.public_key must be set to valid values.'
             );
+        }
+
+        if (!function_exists('sodium_crypto_sign_verify_detached')) {
+            throw new ConfigurationException('The sodium extension is required when rule_feed.enabled is true.');
         }
     }
 
@@ -99,6 +110,13 @@ final class RuleFeed
             return [];
         }
 
+        $stat = @stat($this->cacheFile);
+        $cacheKey = (realpath($this->cacheFile) ?: $this->cacheFile) . ':' . (is_array($stat) ? $stat['mtime'] . ':' . $stat['size'] : '');
+
+        if (isset(self::$ruleCache[$cacheKey])) {
+            return self::$ruleCache[$cacheKey];
+        }
+
         $raw = @file_get_contents($this->cacheFile);
 
         if (!is_string($raw) || $raw === '') {
@@ -106,12 +124,20 @@ final class RuleFeed
         }
 
         try {
-            return $this->parseEnvelope($raw);
+            $rules = $this->parseEnvelope($raw);
         } catch (Throwable $exception) {
             error_log('PHP-Shield RuleFeed: ' . $exception->getMessage());
 
             return [];
         }
+
+        self::$ruleCache[$cacheKey] = $rules;
+
+        if (count(self::$ruleCache) > self::MAX_CACHE_ENTRIES) {
+            self::$ruleCache = array_slice(self::$ruleCache, -self::MAX_CACHE_ENTRIES, null, true);
+        }
+
+        return $rules;
     }
 
     /**

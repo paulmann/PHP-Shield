@@ -145,6 +145,12 @@ final class IpRangeList
             return self::matchesIpv4Pattern($ip, $range);
         }
 
+        $canonicalRange = self::canonicalIp($range);
+
+        if ($canonicalRange !== null) {
+            return $ip === $canonicalRange;
+        }
+
         return CidrMatcher::ipInRange($ip, $range);
     }
 

@@ -147,7 +147,7 @@ an open risk.
 
 | Check | Command | Result |
 |---|---|---|
-| Unit tests | `composer test` (PHPUnit 10.5, PHP 8.5.14.0) | 222 tests, 568 assertions, green |
+| Unit tests | `composer test` (PHPUnit 10.5, PHP 8.5.14) | 222 tests, 568 assertions, green |
 | Static analysis | `php -d memory_limit=1G vendor/bin/phpstan analyse --level=max` | 0 errors |
 | Coding standard | `composer cs-check` | clean |
 | Syntax | `php -l` over `src`, `tests`, `config`, `examples`, `public`, `tools` | 0 errors |
@@ -196,12 +196,52 @@ unit tests and composer audit (no production dependencies).
 
 | Check | Command | Result |
 |---|---|---|
-| Unit tests | `php vendor/bin/phpunit --colors=never` (PHP 8.5.0) | 277 tests, 752 assertions, OK |
+| Unit tests | `php vendor/bin/phpunit --colors=never` (PHP 8.5.14) | 296 tests, 816 assertions, OK |
 | Static analysis | `php vendor/bin/phpstan analyse --memory-limit=1G` (level max) | 0 errors |
-| Coding standard | `php C:\tools\composer.phar cs-check` | 0 files to fix |
-| Dependencies | `php C:\tools\composer.phar audit --locked` | no advisories |
-| PHP requirement | `composer.json`, CI, all docs | PHP 8.5.14+; local verification environment is PHP 8.5.0 |
+| Coding standard | `composer cs-check` | 0 files to fix |
+| Dependencies | `composer audit --locked` | no advisories |
+| PHP requirement | `composer.json`, CI, all docs | PHP 8.5.14+; verification environment is PHP 8.5.14 |
 | Database | `tools/db-selftest.php` | not run in this review: no MySQL credentials (`MYSQL_PWD` unset); script checks counted at 39 |
 
 Residual risks are listed in `wiki/14-Security.md` (items 13–16 cover GeoIP data trust, feed signing key
 custody, WebAuthn attestation/counter storage, and direct-only outbound transport).
+
+---
+
+## Security review — PHP Shield 3.0.1 (deep follow-up audit)
+
+Scope: all request-path modules after 3.0.0: `Middleware/Shield`, `Admin/*`, `public/admin/index.php`,
+`Detection/CommandInjectionRule`, `GeoIp/CsvCountryResolver`, `Detection/RuleFeed`, `Support/*`,
+`Scanner/MalwareScanner`, `Ip/IpRangeList` and `ThreatIntel/ReputationChecker`. Method: manual review,
+adversarial PHP snippets, timing measurements, PHPStan level max and the full unit suite on PHP 8.5.14.
+
+| ID | Severity | Area | Finding | Resolution |
+|---|---|---|---|---|
+| D-01 | Critical | `public/admin/index.php`, `Admin/AdminDashboard` | `block`/`unblock` checked CSRF before authentication; a CSRF token was rendered on the login page, so an unauthenticated request could change blocks | Fixed: the POST action gate requires `isAuthenticated()` before `logout`/`block`/`unblock`, and `blockIp()`/`unblockIp()` refuse unauthenticated calls too; regression test covers both directions |
+| D-02 | High | `public/admin/index.php`, `Admin/AdminDashboard` | `REQUEST_URI` was used as a `Location` target after only a path check; `//evil.example` parsed as an empty path and external or dot-segment targets were not rejected | Fixed: `AdminDashboard::safeRedirectPath()` rejects non-origin-form, scheme-relative, backslash, control-character, encoded separator/dot and `..` targets; tests cover each variant |
+| D-03 | High | `Detection/CommandInjectionRule` | The `$(...)` pattern used an unbounded `[^\s)]*`; a repeated `$(` payload caused quadratic backtracking (measured 4 s at 200 KB before the fix) | Fixed: subshell, backtick and `${IFS}` tails are bounded (`{0,128}`/`{0,256}`); 64 KB regression test completes well under 0.5 s on PHP 8.5.14 |
+| D-04 | High | `Middleware/Shield` | GeoIP and crawler checks ran before rate limiting; in `block` mode GeoIP denied every request without creating a block and journaled every one, flooding the journal | Fixed: rate limiting runs before GeoIP/crawler; journal writes use the incident throttle in every mode; block-mode flood tests pin one incident per window |
+| D-05 | Medium | `Middleware/Shield` | `challenge` mode created an IP block for bad reputation and suspicious User-Agent findings, contradicting the documented "refuse without blocking" contract | Fixed: both paths return `403 challenge_required` without `blockIp()`; GeoIP/crawler challenge paths already did; tests cover reputation and UA |
+| D-06 | Medium | `Support/WebAuthn` | Recursive CBOR decoding had no depth limit, registration accepted payloads without the UP flag (`0x01`) and RSA keys smaller than 2048 bits | Fixed: `MAX_CBOR_DEPTH = 16`, registration/assertion size caps, registration requires `UP|AT` (`0x41`) and RSA moduli must be at least 256 bytes; tests cover depth, oversized payload and missing UP |
+| D-07 | Medium | `Scanner/MalwareScanner` | Any NUL byte skipped the whole content scan, allowing a NUL-padded webshell to bypass signatures | Fixed: NUL bytes are stripped and the remaining content is scanned; regression test includes a NUL-padded `eval(base64_decode(...))` |
+| D-08 | Medium | `Support/Config` | `nestedString()`, `nestedInt()` and `nestedBool()` returned defaults for present values of the wrong type, silently disabling options such as GeoIP | Fixed: present wrong-typed values raise `ConfigurationException`; missing/null keys still return defaults; three regression tests added |
+| D-09 | Medium | `ThreatIntel/ReputationChecker` | `lookup()` did not catch exceptions from custom cache/queue backends, letting a storage outage throw into the request path | Fixed: `lookup()` catches `Throwable`, logs, and returns `null`; test uses a throwing cache |
+| D-10 | Low | `Support/PayloadRedactor` | camelCase `creditCard`/`cardNumber` keys were not redacted, and a long string ending in `...[truncated]` bypassed the length cap | Fixed: card/credit substrings and tokens added; suffix exemption removed; tests cover both |
+| D-11 | Medium | `GeoIp/CsvCountryResolver`, `Detection/RuleFeed` | The CSV resolver parsed and sorted the whole GeoIP export on every request (146 ms at 50k rows), and the rule feed re-read and re-verified the cache each request; `RuleFeed` did not check sodium before use | Fixed: in-process caches keyed by path, mtime and size (bounded to 8 entries); `RuleFeed` validates sodium at construction |
+| D-12 | Low | `Ip/IpRangeList` | An exact IPv6 range stored in non-canonical notation (`2001:0db8:0:0:0:0:0:1`) did not match the canonical client address | Fixed: exact ranges are canonicalised before comparison; regression test covers both spellings |
+| D-13 | Low | `Admin/AdminAccess` | `admin.allowed_ips` accepted catch-all (`0.0.0.0/0`, `::/0`) and bare unspecified (`0.0.0.0`, `::`) entries | Fixed: such entries raise `ConfigurationException`; looped regression test covers all four forms |
+
+## Verification performed — 3.0.1
+
+| Check | Command | Result |
+|---|---|---|
+| Unit tests | `C:\tools\php8514\php.exe vendor\bin\phpunit --colors=never` (PHP 8.5.14) | 296 tests, 816 assertions, OK |
+| Static analysis | `php vendor/bin/phpstan analyse --memory-limit=1G` (PHP 8.5.14, level max) | 0 errors |
+| Coding standard | `php vendor/bin/php-cs-fixer fix --dry-run --diff --allow-risky=yes` | 0 of 111 files to fix |
+| Syntax | `php -l` over `src`, `tests`, `config`, `public`, `tools` | 0 errors |
+| Dependencies | `composer audit --locked` | checked, no advisories |
+| Database | `tools/db-selftest.php` | not run: no MySQL credentials (`MYSQL_PWD` unset) and the PHP 8.5.14 CLI has no mysqli extension loaded |
+
+Residual risks are unchanged: WebAuthn attestation statements are intentionally not validated (the
+library verifies possession via assertion signatures, and registration still belongs behind an
+authenticated admin action), and the GeoIP CSV/rule-feed cache remain in-process only per PHP worker.

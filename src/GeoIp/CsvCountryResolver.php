@@ -13,6 +13,8 @@ use Deynekin\PhpShield\Ip\CidrMatcher;
  */
 final class CsvCountryResolver implements CountryResolverInterface
 {
+    private const MAX_CACHE_ENTRIES = 8;
+
     /**
      * @var list<array{start: string, end: string, country: string}>
      */
@@ -23,10 +25,24 @@ final class CsvCountryResolver implements CountryResolverInterface
      */
     private array $ranges6 = [];
 
+    /**
+     * @var array<string, array{0: list<array{start: string, end: string, country: string}>, 1: list<array{start: string, end: string, country: string}>}>
+     */
+    private static array $cache = [];
+
     public function __construct(string $path)
     {
         if ($path === '' || !is_file($path) || !is_readable($path)) {
             throw new ConfigurationException('GeoIP database file is not readable: ' . $path);
+        }
+
+        $stat = @stat($path);
+        $cacheKey = (realpath($path) ?: $path) . ':' . (is_array($stat) ? $stat['mtime'] . ':' . $stat['size'] : '');
+
+        if (isset(self::$cache[$cacheKey])) {
+            [$this->ranges4, $this->ranges6] = self::$cache[$cacheKey];
+
+            return;
         }
 
         $lines = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
@@ -74,6 +90,12 @@ final class CsvCountryResolver implements CountryResolverInterface
 
         usort($this->ranges4, static fn (array $a, array $b): int => strcmp($a['start'], $b['start']));
         usort($this->ranges6, static fn (array $a, array $b): int => strcmp($a['start'], $b['start']));
+
+        self::$cache[$cacheKey] = [$this->ranges4, $this->ranges6];
+
+        if (count(self::$cache) > self::MAX_CACHE_ENTRIES) {
+            self::$cache = array_slice(self::$cache, -self::MAX_CACHE_ENTRIES, null, true);
+        }
     }
 
     public function country(string $ip): ?string

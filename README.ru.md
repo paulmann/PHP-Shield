@@ -9,7 +9,7 @@
 [![CI](https://github.com/paulmann/PHP-Shield/actions/workflows/ci.yml/badge.svg)](https://github.com/paulmann/PHP-Shield/actions)
 [![PHP Version](https://img.shields.io/badge/php-8.5.14%2B-blue)](https://php.net)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%20max-brightgreen)](phpstan.neon)
-[![Tests](https://img.shields.io/badge/tests-277-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-296-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/paulmann/PHP-Shield/wiki)
 
@@ -383,7 +383,7 @@ src/
 ## Тестирование
 
 ```bash
-composer test          # PHPUnit, 277 tests, no database needed
+composer test          # PHPUnit, 296 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 

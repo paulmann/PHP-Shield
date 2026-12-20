@@ -8,14 +8,14 @@ class PayloadRedactor
 {
     private const SENSITIVE_SUBSTRINGS = [
         'password', 'passwd', 'passphrase', 'secret', 'token', 'apikey', 'api_key',
-        'authorization', 'cookie', 'session', 'credit_card', 'card_number',
+        'authorization', 'cookie', 'session', 'credit_card', 'creditcard', 'card_number', 'cardnumber',
         'private_key', 'access_key', 'credential', 'signature', 'security_code',
         'account_number', 'totp', 'mfa', 'iban', 'bearer', 'jwt',
     ];
 
     private const SENSITIVE_TOKENS = [
         'pass', 'pwd', 'passcode', 'pin', 'otp', 'totp', 'auth', 'sig', 'key',
-        '2fa', 'mfa', 'cvv', 'cvc', 'ssn', 'iban', 'jwt',
+        '2fa', 'mfa', 'cvv', 'cvc', 'ssn', 'iban', 'jwt', 'card', 'credit',
     ];
 
     private const MAX_DEPTH = 8;
@@ -98,10 +98,6 @@ class PayloadRedactor
 
     private static function truncate(string $value): string
     {
-        if (str_ends_with($value, '...[truncated]')) {
-            return $value;
-        }
-
         $length = mb_check_encoding($value, 'UTF-8') ? mb_strlen($value, 'UTF-8') : strlen($value);
 
         if ($length <= self::MAX_STRING_LENGTH) {

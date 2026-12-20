@@ -5,6 +5,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-21
+
+### Fixed
+
+- **Admin dashboard access control:** `logout`, `block` and `unblock` now require an authenticated admin session both in `public/admin/index.php` and inside `AdminDashboard::blockIp()` / `unblockIp()`, closing a CSRF-token-holding unauthenticated action path; the redirect target uses `AdminDashboard::safeRedirectPath()` and rejects scheme-relative, backslash, control-character, percent-encoded separator/dot and dot-segment targets.
+- **Command injection ReDoS:** bounded the quantifiers in the subshell, backtick and `${IFS}` patterns; a 64 KB adversarial input is now rejected in milliseconds instead of causing quadratic backtracking.
+- **Incident journal flood:** GeoIP and crawler checks run after rate limiting, and journal writes are throttled by `incident_throttle_seconds` in every mode, not only `monitor`.
+- **`challenge` mode contract:** bad IP reputation and suspicious User-Agent findings return `403 challenge_required` without creating a block, matching GeoIP/crawler and the documented challenge-mode behaviour.
+- **WebAuthn hardening:** CBOR decoding has a depth limit, registration/assertion payload sizes are capped, registration requires the User Present flag (`0x01`), and RSA public keys shorter than 2048 bits are rejected.
+- **Malware scanner:** NUL bytes are stripped before scanning instead of skipping the whole content, so NUL-padded webshells cannot bypass signatures.
+- **Typed configuration:** `Config::nestedString()`, `nestedInt()` and `nestedBool()` throw `ConfigurationException` for present values of the wrong type instead of silently returning defaults.
+- **Reputation fail-open:** `ReputationChecker::lookup()` catches cache/queue `Throwable` failures, logs them, and returns no data instead of throwing on the request path.
+- **Payload redaction:** camelCase `creditCard` / `cardNumber` keys are redacted, and values ending in `...[truncated]` are no longer exempt from the length cap.
+- **GeoIP and rule feed request-path cost:** `CsvCountryResolver` and `RuleFeed` cache parsed/verified data in-process keyed by path, mtime and size; `RuleFeed` validates the sodium requirement at construction.
+- **IP ranges and admin allowlist:** exact non-canonical IPv6 addresses match their canonical equivalent in `IpRangeList`, and `admin.allowed_ips` rejects catch-all CIDRs and bare unspecified addresses (`0.0.0.0/0`, `::/0`, `0.0.0.0`, `::`).
+- **PHP 8.5.14 verification:** the suite, PHPStan level max and coding-standard checks were rerun on PHP 8.5.14 (296 tests, 816 assertions); the remaining placeholder PHP references in docs and templates were updated to 8.5.14.
+
 ## [3.0.0] - 2026-12-21
 
 ### Added
@@ -190,7 +207,8 @@ The rebranded release: the project formerly shipped as *SecurityMiddleware* is n
 
 - Initial modular release: detection rules, score-based blocking, modes, safe IP resolution, admin dashboard, payload redaction.
 
-[Unreleased]: https://github.com/paulmann/PHP-Shield/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/paulmann/PHP-Shield/compare/v3.0.1...HEAD
+[3.0.1]: https://github.com/paulmann/PHP-Shield/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/paulmann/PHP-Shield/compare/v2.2.1...v3.0.0
 [2.2.1]: https://github.com/paulmann/PHP-Shield/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/paulmann/PHP-Shield/compare/v2.1.0...v2.2.0

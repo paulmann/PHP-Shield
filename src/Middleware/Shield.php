@@ -157,18 +157,6 @@ final class Shield
 
         $mode = $this->config->mode();
 
-        $geoDecision = $this->inspectGeoIp($ip, $mode, $userId, $server);
-
-        if ($geoDecision !== null) {
-            return $geoDecision;
-        }
-
-        $crawlerDecision = $this->inspectCrawler($server, $ip, $mode, $userId);
-
-        if ($crawlerDecision !== null) {
-            return $crawlerDecision;
-        }
-
         $failedAttempts = $this->escalateFailedAttempts($ip, $userId, $server);
 
         if ($failedAttempts !== null) {
@@ -179,6 +167,18 @@ final class Shield
 
         if ($rateDecision !== null) {
             return $rateDecision;
+        }
+
+        $geoDecision = $this->inspectGeoIp($ip, $mode, $userId, $server);
+
+        if ($geoDecision !== null) {
+            return $geoDecision;
+        }
+
+        $crawlerDecision = $this->inspectCrawler($server, $ip, $mode, $userId);
+
+        if ($crawlerDecision !== null) {
+            return $crawlerDecision;
         }
 
         $reputationDecision = $this->inspectReputation($ip, $mode, $userId, $server);
@@ -322,7 +322,7 @@ final class Shield
                 continue;
             }
 
-            if ($mode !== 'monitor' || $this->canJournal($ip)) {
+            if ($this->canJournal($ip)) {
                 $this->middleware->recordIncident(
                     $ip,
                     'rate_limit',
@@ -373,7 +373,7 @@ final class Shield
         if ($score >= $blockScore) {
             $severity = $score >= 90 ? SecurityMiddleware::SEVERITY_CRITICAL : SecurityMiddleware::SEVERITY_HIGH;
 
-            if ($mode !== 'monitor' || $this->canJournal($ip)) {
+            if ($this->canJournal($ip)) {
                 $this->middleware->recordIncident(
                     $ip,
                     'ip_reputation',
@@ -386,6 +386,16 @@ final class Shield
 
             if ($mode === 'monitor') {
                 return null;
+            }
+
+            if ($mode === 'challenge') {
+                return self::deny(
+                    403,
+                    'challenge_required',
+                    'Additional verification is required.',
+                    $score,
+                    $this->publicFindings(['ip_reputation:' . $reputation->provider])
+                );
             }
 
             $this->middleware->blockIp($ip, "Bad IP reputation (score {$score}, {$reputation->provider})", $severity);
@@ -461,7 +471,7 @@ final class Shield
         ], $server, $ip);
 
         if ($score >= $blockThreshold) {
-            if ($mode !== 'monitor' || $this->canJournal($ip)) {
+            if ($this->canJournal($ip)) {
                 $this->middleware->recordIncident(
                     $ip,
                     'threat_detected',
@@ -540,7 +550,7 @@ final class Shield
 
                 $description = is_string($result['description'] ?? null) ? $result['description'] : 'Suspicious User-Agent';
 
-                if ($mode !== 'monitor' || $this->canJournal($ip)) {
+                if ($this->canJournal($ip)) {
                     $this->middleware->recordIncident(
                         $ip,
                         'suspicious_ua',
@@ -553,6 +563,10 @@ final class Shield
 
                 if ($mode === 'monitor') {
                     return null;
+                }
+
+                if ($mode === 'challenge') {
+                    return self::deny(403, 'challenge_required', 'Additional verification is required.', 0, $this->publicFindings(['suspicious_header']));
                 }
 
                 $this->middleware->blockIp($ip, 'Suspicious User-Agent', SecurityMiddleware::SEVERITY_MEDIUM);
@@ -893,7 +907,7 @@ final class Shield
             return null;
         }
 
-        if ($mode !== 'monitor' || $this->canJournal($ip)) {
+        if ($this->canJournal($ip)) {
             $this->middleware->recordIncident(
                 $ip,
                 'country_blocked',
@@ -965,7 +979,7 @@ final class Shield
             return null;
         }
 
-        if ($mode !== 'monitor' || $this->canJournal($ip)) {
+        if ($this->canJournal($ip)) {
             $this->middleware->recordIncident(
                 $ip,
                 'spoofed_crawler',

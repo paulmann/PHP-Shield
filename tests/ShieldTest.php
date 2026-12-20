@@ -432,6 +432,70 @@ class ShieldTest extends TestCase
         $this->assertSame('spoofed_crawler', $this->store->incidents[0]['type'] ?? null);
     }
 
+    public function testBlockedCountryIncidentsAreThrottledInBlockMode(): void
+    {
+        $resolver = new class () implements CountryResolverInterface {
+            public function country(string $ip): ?string
+            {
+                return 'RU';
+            }
+        };
+        $shield = $this->shield([
+            'mode' => 'block',
+            'geoip' => ['enabled' => true, 'blocked_countries' => ['RU']],
+        ], null, null, $resolver);
+
+        $first = $shield->inspect([], ['REMOTE_ADDR' => '203.0.113.5']);
+        $second = $shield->inspect([], ['REMOTE_ADDR' => '203.0.113.5']);
+
+        $this->assertTrue($first['blocked']);
+        $this->assertTrue($second['blocked']);
+        $this->assertSame('country_blocked', $second['reason']);
+        $this->assertCount(1, $this->store->incidents);
+    }
+
+    public function testSpoofedCrawlerIncidentsAreThrottledInBlockMode(): void
+    {
+        $verifier = new CrawlerVerifier(new FakeDnsResolver());
+        $shield = $this->shield(['crawler_verification' => ['enabled' => true]], null, $verifier);
+        $server = ['REMOTE_ADDR' => '66.249.66.1', 'HTTP_USER_AGENT' => 'Googlebot/2.1'];
+
+        $first = $shield->inspect([], $server);
+        $second = $shield->inspect([], $server);
+
+        $this->assertTrue($first['blocked']);
+        $this->assertTrue($second['blocked']);
+        $this->assertSame('spoofed_crawler', $first['reason']);
+        $this->assertSame('ip_blocked', $second['reason']);
+        $this->assertCount(1, $this->store->incidents);
+    }
+
+    public function testChallengeModeReputationDoesNotBlockTheAddress(): void
+    {
+        $decision = $this->shield(
+            ['mode' => 'challenge'],
+            $this->reputationChecker($this->reputationResponse(95))
+        )->inspect([], ['REMOTE_ADDR' => '203.0.113.5']);
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertSame('challenge_required', $decision['reason']);
+        $this->assertFalse($this->store->isBlocked('203.0.113.5'));
+        $this->assertSame('ip_reputation', $this->store->incidents[0]['type'] ?? null);
+    }
+
+    public function testChallengeModeSuspiciousUserAgentDoesNotBlockTheAddress(): void
+    {
+        $decision = $this->shield(['mode' => 'challenge'])->inspect(
+            [],
+            ['REMOTE_ADDR' => '203.0.113.5', 'HTTP_USER_AGENT' => 'sqlmap/1.7.2#stable']
+        );
+
+        $this->assertTrue($decision['blocked']);
+        $this->assertSame('challenge_required', $decision['reason']);
+        $this->assertFalse($this->store->isBlocked('203.0.113.5'));
+        $this->assertSame('suspicious_ua', $this->store->incidents[0]['type'] ?? null);
+    }
+
     /**
      * @param array<string, mixed> $overrides
      */

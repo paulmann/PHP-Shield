@@ -133,6 +133,28 @@ All fourteen are closed with regression tests; the full table and verification c
 
 All five are closed with unit tests; details are in `docs/security-review.md`.
 
+### 3.0.1 deep-audit findings
+
+| ID | Severity | Finding | Status |
+|---|---|---|---|
+| D-01 | Critical | Unauthenticated `block`/`unblock` POST actions in the admin dashboard passed CSRF validation before authentication | Fixed: authentication is required in `index.php` and in `AdminDashboard::blockIp()`/`unblockIp()` |
+| D-02 | High | `REQUEST_URI` could produce an external or dot-segment `Location` redirect | Fixed: `safeRedirectPath()` rejects scheme-relative, backslash, control, encoded separator/dot and `..` targets |
+| D-03 | High | Command-injection subshell regex could backtrack quadratically on crafted input | Fixed: bounded subshell/backtick/`${IFS}` quantifiers, regression timing test added |
+| D-04 | High | GeoIP/crawler checks ran before rate limits; block-mode GeoIP requests could flood the incident journal | Fixed: rate limits run first; journal writes are throttled in every mode |
+| D-05 | Medium | `challenge` mode created blocks for bad reputation and suspicious User-Agent findings | Fixed: both return `403 challenge_required` without blocking |
+| D-06 | Medium | WebAuthn CBOR recursion, oversized payloads, missing UP flag and weak RSA keys | Fixed: depth/size limits, `UP+AT` required at registration, RSA >= 2048 bits |
+| D-07 | Medium | NUL bytes skipped the malware scan entirely | Fixed: NUL bytes are stripped before scanning |
+| D-08 | Medium | Nested config accessors silently returned defaults on wrong-typed present values | Fixed: `ConfigurationException` is thrown for wrong types |
+| D-09 | Medium | Reputation cache/queue exceptions escaped `lookup()` into the request path | Fixed: `lookup()` catches `Throwable`, logs and returns `null` |
+| D-10 | Low | camelCase card keys and `...[truncated]` suffix bypasses in `PayloadRedactor` | Fixed: additional sensitive tokens/substrings and length re-check |
+| D-11 | Medium | GeoIP CSV parsing and rule-feed re-verification on every request | Fixed: bounded in-process caches keyed by path/mtime/size; sodium checked at construction |
+| D-12 | Low | Non-canonical exact IPv6 range did not match the canonical address | Fixed: exact ranges are canonicalised |
+| D-13 | Low | `admin.allowed_ips` accepted catch-all/unspecified addresses | Fixed: those entries raise `ConfigurationException` |
+
+All thirteen are closed with regression tests; verification ran on PHP 8.5.14 (296 tests, 816 assertions,
+PHPStan level max 0 errors, coding standard clean). WebAuthn attestation statements remain intentionally
+unvalidated as documented in residual risk 15 below.
+
 ## Residual risks — read these before deploying
 
 1. **Signature detection is not a WAF.** Obfuscated but syntactically legal payloads still pass;

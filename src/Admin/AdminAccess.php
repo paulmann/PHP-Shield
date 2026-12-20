@@ -98,6 +98,12 @@ final class AdminAccess
                 );
             }
 
+            if (CidrMatcher::isWildcardRange($item) || self::isUnspecifiedAddress($item)) {
+                throw new ConfigurationException(
+                    "Configuration key 'admin.allowed_ips' must not contain the catch-all or unspecified address '{$item}'."
+                );
+            }
+
             $list[] = $item;
         }
 
@@ -139,5 +145,16 @@ final class AdminAccess
     public function clientIp(array $server): string
     {
         return $this->resolver->resolve($server);
+    }
+
+    private static function isUnspecifiedAddress(string $range): bool
+    {
+        if (str_contains($range, '/')) {
+            return false;
+        }
+
+        $packed = @inet_pton(trim($range));
+
+        return $packed !== false && $packed === str_repeat("\0", strlen($packed));
     }
 }

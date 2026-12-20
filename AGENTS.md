@@ -76,7 +76,7 @@ reads the cache and enqueues a miss; only the worker (`tools/reputation-worker.p
 ## Testing expectations
 
 ```bash
-composer test        # PHPUnit, no services required (277 tests)
+composer test        # PHPUnit, no services required (296 tests)
 composer phpstan     # level max, must be 0 errors
 composer cs-check    # coding standard
 

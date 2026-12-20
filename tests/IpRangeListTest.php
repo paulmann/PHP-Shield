@@ -42,6 +42,15 @@ class IpRangeListTest extends TestCase
         $this->assertTrue($list->contains('::ffff:203.0.113.5'));
     }
 
+    public function testNonCanonicalIpv6ExactRangeIsMatched(): void
+    {
+        $list = new IpRangeList(['2001:0db8:0:0:0:0:0:1']);
+
+        $this->assertTrue($list->contains('2001:db8::1'));
+        $this->assertTrue($list->contains('2001:0db8:0:0:0:0:0:1'));
+        $this->assertFalse($list->contains('2001:db8::2'));
+    }
+
     public function testRejectsInvalidRange(): void
     {
         $this->expectException(ConfigurationException::class);

@@ -225,6 +225,18 @@ class DetectionRulesTest extends TestCase
         $this->assertFalse($rule->check('The shell script is documented', 'comment')['matched']);
     }
 
+    public function testCommandInjectionPatternDoesNotBacktrackOnLongSubshellTail(): void
+    {
+        $rule = new CommandInjectionRule();
+        $startedAt = microtime(true);
+        $result = $rule->check(str_repeat('$(', 32768), 'input');
+        $elapsed = microtime(true) - $startedAt;
+
+        $this->assertFalse($result['matched']);
+        $this->assertSame(PREG_NO_ERROR, preg_last_error());
+        $this->assertLessThan(0.5, $elapsed);
+    }
+
     public function testPathTraversalDetectsEncodedAndSensitiveTargets(): void
     {
         $rule = new PathTraversalRule();

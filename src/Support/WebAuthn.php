@@ -11,6 +11,12 @@ namespace Deynekin\PhpShield\Support;
  */
 final class WebAuthn
 {
+    private const MAX_CBOR_DEPTH = 16;
+
+    private const MAX_ATTESTATION_BYTES = 65536;
+
+    private const MAX_CLIENT_DATA_BYTES = 16384;
+
     public static function base64UrlEncode(string $data): string
     {
         return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
@@ -87,7 +93,10 @@ final class WebAuthn
         $clientDataJson = self::base64UrlDecode($clientDataJsonBase64);
         $attestationObject = self::base64UrlDecode($attestationObjectBase64);
 
-        if ($clientDataJson === null || $attestationObject === null) {
+        if ($clientDataJson === null || $attestationObject === null
+            || strlen($clientDataJson) > self::MAX_CLIENT_DATA_BYTES
+            || strlen($attestationObject) > self::MAX_ATTESTATION_BYTES
+        ) {
             return null;
         }
 
@@ -115,7 +124,7 @@ final class WebAuthn
 
         $parsed = self::parseAuthData($authData, $expectedRpId);
 
-        if ($parsed === null || ($parsed['flags'] & 0x40) === 0) {
+        if ($parsed === null || ($parsed['flags'] & 0x41) !== 0x41) {
             return null;
         }
 
@@ -169,7 +178,12 @@ final class WebAuthn
         $signature = self::base64UrlDecode($signatureBase64);
         $coseRaw = self::base64UrlDecode($publicKeyBase64);
 
-        if ($clientDataJson === null || $authData === null || $signature === null || $coseRaw === null) {
+        if ($clientDataJson === null || $authData === null || $signature === null || $coseRaw === null
+            || strlen($clientDataJson) > self::MAX_CLIENT_DATA_BYTES
+            || strlen($authData) > self::MAX_CLIENT_DATA_BYTES
+            || strlen($signature) > 1024
+            || strlen($coseRaw) > 4096
+        ) {
             return null;
         }
 
@@ -279,7 +293,7 @@ final class WebAuthn
             $n = $key[-1] ?? null;
             $e = $key[-2] ?? null;
 
-            if (!is_string($n) || !is_string($e) || $n === '' || $e === '') {
+            if (!is_string($n) || !is_string($e) || strlen($n) < 256 || $e === '') {
                 return null;
             }
 
@@ -349,9 +363,9 @@ final class WebAuthn
     /**
      * @return array{0: mixed, 1: int}|null
      */
-    private static function cborDecodeItem(string $data, int $offset): ?array
+    private static function cborDecodeItem(string $data, int $offset, int $depth = 0): ?array
     {
-        if ($offset < 0 || $offset >= strlen($data)) {
+        if ($depth > self::MAX_CBOR_DEPTH || $offset < 0 || $offset >= strlen($data)) {
             return null;
         }
 
@@ -419,7 +433,7 @@ final class WebAuthn
             $items = [];
 
             for ($index = 0; $index < $length; $index++) {
-                $item = self::cborDecodeItem($data, $offset);
+                $item = self::cborDecodeItem($data, $offset, $depth + 1);
 
                 if ($item === null) {
                     return null;
@@ -440,8 +454,8 @@ final class WebAuthn
             $map = [];
 
             for ($index = 0; $index < $length; $index++) {
-                $key = self::cborDecodeItem($data, $offset);
-                $value = $key === null ? null : self::cborDecodeItem($data, $key[1]);
+                $key = self::cborDecodeItem($data, $offset, $depth + 1);
+                $value = $key === null ? null : self::cborDecodeItem($data, $key[1], $depth + 1);
 
                 if ($key === null || $value === null || (!is_int($key[0]) && !is_string($key[0]))) {
                     return null;

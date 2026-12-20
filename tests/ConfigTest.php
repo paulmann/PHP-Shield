@@ -90,4 +90,32 @@ class ConfigTest extends TestCase
         $this->expectException(ConfigurationException::class);
         Config::fromArray(['block_duration' => -1])->nonNegativeInt('block_duration', 3600);
     }
+
+    public function testNestedStringRejectsNonStringValues(): void
+    {
+        $this->expectException(ConfigurationException::class);
+        Config::fromArray(['admin' => ['username' => ['root']]])->nestedString('admin.username');
+    }
+
+    public function testNestedIntRejectsNonIntegerValues(): void
+    {
+        $this->expectException(ConfigurationException::class);
+        Config::fromArray(['admin' => ['session_timeout' => 'soon']])->nestedInt('admin.session_timeout');
+    }
+
+    public function testNestedBoolRejectsNonBooleanValues(): void
+    {
+        $this->expectException(ConfigurationException::class);
+        Config::fromArray(['geoip' => ['enabled' => 'maybe']])->nestedBool('geoip.enabled');
+    }
+
+    public function testNestedAccessorsKeepDefaultsForMissingKeys(): void
+    {
+        $config = Config::fromArray(['admin' => ['enabled' => null]]);
+
+        $this->assertSame('fallback', $config->nestedString('admin.missing', 'fallback'));
+        $this->assertSame(42, $config->nestedInt('admin.missing', 42));
+        $this->assertFalse($config->nestedBool('admin.missing', false));
+        $this->assertFalse($config->nestedBool('admin.enabled', false));
+    }
 }

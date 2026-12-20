@@ -133,6 +133,91 @@ PEM;
         $this->assertSame([['type' => 'public-key', 'id' => 'cred-1']], $authentication['allowCredentials']);
     }
 
+    public function testRegistrationRequiresTheUserPresenceFlag(): void
+    {
+        $challenge = WebAuthn::base64UrlEncode('challenge-up');
+        $origin = 'https://admin.example.test';
+        $rpId = 'admin.example.test';
+        $credentialId = random_bytes(16);
+        $coseKey = $this->cborMap([
+            [1, $this->cborInt(2)],
+            [3, $this->cborInt(-7)],
+            [-1, $this->cborInt(1)],
+            [-2, $this->cborBytes(str_repeat('x', 32))],
+            [-3, $this->cborBytes(str_repeat('y', 32))],
+        ]);
+        $authData = hash('sha256', $rpId, true) . chr(0x40) . pack('N', 0)
+            . str_repeat("\0", 16) . pack('n', strlen($credentialId)) . $credentialId . $coseKey;
+        $attestation = $this->cborMap([
+            ['fmt', $this->cborText('none')],
+            ['authData', $this->cborBytes($authData)],
+            ['attStmt', $this->cborMap([])],
+        ]);
+        $clientData = (string) json_encode([
+            'type' => 'webauthn.create',
+            'challenge' => $challenge,
+            'origin' => $origin,
+            'crossOrigin' => false,
+        ]);
+
+        $this->assertNull(WebAuthn::verifyRegistration(
+            WebAuthn::base64UrlEncode($clientData),
+            WebAuthn::base64UrlEncode($attestation),
+            $challenge,
+            $origin,
+            $rpId
+        ));
+    }
+
+    public function testRegistrationRejectsDeeplyNestedCbor(): void
+    {
+        $challenge = WebAuthn::base64UrlEncode('challenge-depth');
+        $origin = 'https://admin.example.test';
+        $rpId = 'admin.example.test';
+        $clientData = (string) json_encode([
+            'type' => 'webauthn.create',
+            'challenge' => $challenge,
+            'origin' => $origin,
+            'crossOrigin' => false,
+        ]);
+        $deep = chr(0x80);
+
+        for ($depth = 0; $depth < 18; $depth++) {
+            $deep = chr(0x81) . $deep;
+        }
+
+        $attestation = $this->cborMap([['fmt', $deep]]);
+
+        $this->assertNull(WebAuthn::verifyRegistration(
+            WebAuthn::base64UrlEncode($clientData),
+            WebAuthn::base64UrlEncode($attestation),
+            $challenge,
+            $origin,
+            $rpId
+        ));
+    }
+
+    public function testRegistrationRejectsOversizedAttestation(): void
+    {
+        $challenge = WebAuthn::base64UrlEncode('challenge-size');
+        $origin = 'https://admin.example.test';
+        $rpId = 'admin.example.test';
+        $clientData = (string) json_encode([
+            'type' => 'webauthn.create',
+            'challenge' => $challenge,
+            'origin' => $origin,
+            'crossOrigin' => false,
+        ]);
+
+        $this->assertNull(WebAuthn::verifyRegistration(
+            WebAuthn::base64UrlEncode($clientData),
+            WebAuthn::base64UrlEncode(str_repeat('a', 70000)),
+            $challenge,
+            $origin,
+            $rpId
+        ));
+    }
+
     /**
      * @param list<array{0: int|string, 1: string}> $pairs
      */

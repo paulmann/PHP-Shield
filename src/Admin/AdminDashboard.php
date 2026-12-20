@@ -342,7 +342,7 @@ final class AdminDashboard
 
     public function unblockIp(string $ip): bool
     {
-        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+        if (!$this->isAuthenticated() || filter_var($ip, FILTER_VALIDATE_IP) === false) {
             return false;
         }
 
@@ -354,7 +354,7 @@ final class AdminDashboard
 
     public function blockIp(string $ip, string $reason, int $duration = 3600, string $type = 'temporary'): bool
     {
-        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+        if (!$this->isAuthenticated() || filter_var($ip, FILTER_VALIDATE_IP) === false) {
             return false;
         }
 
@@ -562,6 +562,28 @@ final class AdminDashboard
         } catch (Throwable $exception) {
             error_log('PHP-Shield AdminDashboard audit: ' . $exception->getMessage());
         }
+    }
+
+    public static function safeRedirectPath(string $requestUri): string
+    {
+        if ($requestUri === '' || $requestUri[0] !== '/' || str_starts_with($requestUri, '//')
+            || str_contains($requestUri, '\\') || preg_match('/[\x00-\x1F\x7F]/', $requestUri) === 1
+            || preg_match('/%(?:2f|5c|00|0d|0a|2e)/i', $requestUri) === 1
+            || preg_match('#(?:^|/)\.\.(?:/|$|\?)#', $requestUri) === 1
+        ) {
+            return './';
+        }
+
+        $path = parse_url($requestUri, PHP_URL_PATH);
+
+        if (!is_string($path) || $path === '' || $path[0] !== '/' || str_starts_with($path, '//')
+            || str_contains($path, '\\') || str_contains($path, '//')
+            || preg_match('#(?:^|/)\.\.(?:/|$)#', $path) === 1
+        ) {
+            return './';
+        }
+
+        return $path;
     }
 
     private static function newToken(): string

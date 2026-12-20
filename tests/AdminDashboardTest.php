@@ -134,6 +134,7 @@ class AdminDashboardTest extends TestCase
     public function testBlockAndUnblockValidateTheAddress(): void
     {
         $dashboard = $this->dashboard();
+        $this->assertTrue($dashboard->authenticate('admin', 'correct horse'));
 
         $this->assertFalse($dashboard->blockIp('not-an-ip', 'test'));
         $this->assertTrue($dashboard->blockIp('198.51.100.7', 'test', 60));
@@ -144,9 +145,21 @@ class AdminDashboardTest extends TestCase
         $this->assertFalse($this->store->isBlocked('198.51.100.7'));
     }
 
+    public function testUnauthenticatedDashboardCannotBlockOrUnblock(): void
+    {
+        $dashboard = $this->dashboard();
+        $this->store->block('198.51.100.8', 'existing', null, 'temporary');
+
+        $this->assertFalse($dashboard->blockIp('198.51.100.7', 'test', 60));
+        $this->assertFalse($this->store->isBlocked('198.51.100.7'));
+        $this->assertFalse($dashboard->unblockIp('198.51.100.8'));
+        $this->assertTrue($this->store->isBlocked('198.51.100.8'));
+    }
+
     public function testInvalidBlockTypeFallsBackToTemporary(): void
     {
         $dashboard = $this->dashboard();
+        $this->assertTrue($dashboard->authenticate('admin', 'correct horse'));
 
         $dashboard->blockIp('198.51.100.9', 'test', 60, 'forever');
 
@@ -156,6 +169,7 @@ class AdminDashboardTest extends TestCase
     public function testTemporaryBlockWithZeroDurationGetsDefaultLifetime(): void
     {
         $dashboard = $this->dashboard();
+        $this->assertTrue($dashboard->authenticate('admin', 'correct horse'));
 
         $dashboard->blockIp('198.51.100.10', 'test', 0, 'temporary');
 
@@ -168,11 +182,25 @@ class AdminDashboardTest extends TestCase
     public function testPermanentBlockHasNoExpiry(): void
     {
         $dashboard = $this->dashboard();
+        $this->assertTrue($dashboard->authenticate('admin', 'correct horse'));
 
         $dashboard->blockIp('198.51.100.11', 'test', 0, 'permanent');
 
         $this->assertNull($this->store->blocks['198.51.100.11']['expiresAt']);
         $this->assertSame('permanent', $this->store->blocks['198.51.100.11']['type']);
+    }
+
+    public function testSafeRedirectPathRejectsExternalAndObfuscatedTargets(): void
+    {
+        $this->assertSame('./', AdminDashboard::safeRedirectPath(''));
+        $this->assertSame('/admin/', AdminDashboard::safeRedirectPath('/admin/?tab=blocks'));
+        $this->assertSame('./', AdminDashboard::safeRedirectPath('//evil.example/'));
+        $this->assertSame('./', AdminDashboard::safeRedirectPath('/\\evil.example/'));
+        $this->assertSame('./', AdminDashboard::safeRedirectPath("/admin/\r\nLocation: https://evil.example"));
+        $this->assertSame('./', AdminDashboard::safeRedirectPath('/%2f%2fevil.example'));
+        $this->assertSame('./', AdminDashboard::safeRedirectPath('/..//evil.example'));
+        $this->assertSame('./', AdminDashboard::safeRedirectPath('/%2e%2e//evil.example'));
+        $this->assertSame('./', AdminDashboard::safeRedirectPath('https://evil.example/'));
     }
 
     public function testRequiredTotpCodeIsEnforced(): void

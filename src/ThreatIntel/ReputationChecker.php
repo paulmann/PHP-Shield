@@ -81,19 +81,25 @@ final class ReputationChecker
             return null;
         }
 
-        $cached = $this->cachedAnswer($ip);
+        try {
+            $cached = $this->cachedAnswer($ip);
 
-        if ($cached instanceof IpReputation) {
-            return $cached;
-        }
+            if ($cached instanceof IpReputation) {
+                return $cached;
+            }
 
-        if ($this->async) {
-            $this->queue?->push($ip);
+            if ($this->async) {
+                $this->queue?->push($ip);
+
+                return null;
+            }
+
+            return $this->fetch($ip);
+        } catch (Throwable $exception) {
+            error_log('PHP-Shield ReputationChecker lookup failed: ' . $exception->getMessage());
 
             return null;
         }
-
-        return $this->fetch($ip);
     }
 
     /**

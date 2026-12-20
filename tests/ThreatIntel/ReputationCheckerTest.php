@@ -9,6 +9,7 @@ use Deynekin\PhpShield\Tests\Support\FakeTransport;
 use Deynekin\PhpShield\ThreatIntel\AbuseIpDbProvider;
 use Deynekin\PhpShield\ThreatIntel\ArrayReputationCache;
 use Deynekin\PhpShield\ThreatIntel\ArrayReputationQueue;
+use Deynekin\PhpShield\ThreatIntel\ReputationCacheInterface;
 use Deynekin\PhpShield\ThreatIntel\ReputationChecker;
 use PHPUnit\Framework\TestCase;
 
@@ -87,6 +88,34 @@ class ReputationCheckerTest extends TestCase
 
         $this->assertNull($checker->lookup('not-an-ip'));
         $this->assertSame([], $transport->requests);
+    }
+
+    public function testLookupFailsOpenWhenTheCacheThrows(): void
+    {
+        $cache = new class () implements ReputationCacheInterface {
+            public function get(string $key): mixed
+            {
+                throw new \RuntimeException('cache backend down');
+            }
+
+            public function set(string $key, mixed $value, int $ttlSeconds): void
+            {
+            }
+        };
+        $transport = new FakeTransport();
+        $checker = new ReputationChecker([AbuseIpDbProvider::com($transport, 'key')], $cache);
+        $logFile = (string) tempnam(sys_get_temp_dir(), 'php-shield-reputation-log-');
+        $previousLog = ini_get('error_log');
+        ini_set('error_log', $logFile);
+
+        try {
+            $this->assertNull($checker->lookup('203.0.113.5'));
+            $this->assertSame([], $transport->requests);
+            $this->assertStringContainsString('lookup failed', (string) file_get_contents($logFile));
+        } finally {
+            ini_set('error_log', is_string($previousLog) ? $previousLog : '');
+            @unlink($logFile);
+        }
     }
 
     public function testProviderNamesAreExposed(): void

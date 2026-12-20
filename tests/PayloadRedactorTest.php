@@ -87,6 +87,8 @@ class PayloadRedactorTest extends TestCase
             'private_key' => 'e',
             'bypass' => 'keep',
             'author' => 'keep',
+            'creditCard' => '4111111111111111',
+            'cardNumber' => '4111111111111111',
         ]);
 
         $this->assertSame('[REDACTED]', $result['userPass']);
@@ -95,8 +97,19 @@ class PayloadRedactorTest extends TestCase
         $this->assertSame('[REDACTED]', $result['otp']);
         $this->assertSame('[REDACTED]', $result['totp_secret']);
         $this->assertSame('[REDACTED]', $result['private_key']);
+        $this->assertSame('[REDACTED]', $result['creditCard']);
+        $this->assertSame('[REDACTED]', $result['cardNumber']);
         $this->assertSame('keep', $result['bypass']);
         $this->assertSame('keep', $result['author']);
+    }
+
+    public function testTruncatesLongStringsThatAlreadyEndWithTheSuffix(): void
+    {
+        $long = str_repeat('a', 500) . '...[truncated]';
+        $result = PayloadRedactor::redact(['body' => $long]);
+
+        $this->assertStringEndsWith('...[truncated]', $result['body']);
+        $this->assertLessThan(250, strlen($result['body']));
     }
 
     public function testCapsArrayItems(): void

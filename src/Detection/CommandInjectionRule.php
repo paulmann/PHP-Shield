@@ -28,9 +28,9 @@ class CommandInjectionRule extends AbstractRule
         $patterns = [
             '/\b(?:system|exec|shell_exec|passthru|proc_open|popen|pcntl_exec|assert|create_function)\s*\(/i' => 85,
             '/(?:;|\|\||\||&&|&|\n|\r)\s*(?:' . $commands . ')\b/i' => 75,
-            '/\$\(\s*(?:[^\s)]*\/)?(?:' . $commands . ')\b/i' => 70,
-            '/(?:^|\s)`\s*(?:[^\s`]*\/)?(?:' . $commands . ')\b[^`]*`/i' => 60,
-            '/\$\{?IFS\}?[^\s]*(?:' . $commands . ')\b/i' => 65,
+            '/\$\(\s*(?:[^\s)$]{0,128}\/)?(?:' . $commands . ')\b/i' => 70,
+            '/(?:^|\s)`\s*(?:[^\s`]{0,128}\/)?(?:' . $commands . ')\b[^`]{0,256}`/i' => 60,
+            '/\$\{?IFS\}?[^\s$]{0,256}(?:' . $commands . ')\b/i' => 65,
             '/\b(?:powershell|cmd)(?:\.exe)?\s+(?:\/c|-c|-command)\b/i' => 75,
             '/\b(?:wget|curl)\s+https?:\/\/\S+\s*\|\s*(?:sh|bash)\b/i' => 85,
             '/\b(?:nc|ncat|netcat|socat)\b[^|]{0,40}\s+-[a-z]*[ec]/i' => 75,
