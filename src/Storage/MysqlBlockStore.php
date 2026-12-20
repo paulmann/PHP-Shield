@@ -17,7 +17,7 @@ use Deynekin\PhpShield\Support\PayloadRedactor;
  * is a deliberate fail-open trade-off for a shared-hosting library: a database
  * hiccup must not take the site down. See docs/adr.md (ADR-006).
  */
-class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterface, MaintenanceStoreInterface
+class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterface, MaintenanceStoreInterface, AdminLoginStoreInterface, TotpReplayStoreInterface
 {
     private const BLOCK_TYPES = ['temporary', 'permanent'];
 
@@ -293,6 +293,153 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         $stmt?->close();
     }
 
+    public function recordAdminLoginFailure(string $key, int $windowSeconds): int
+    {
+        $windowSeconds = max(1, $windowSeconds);
+        $stmt = $this->db->prepare(
+            'INSERT INTO php_shield_admin_login_attempts
+                (attempt_key, failures, last_failure_at, locked_until, updated_at)
+             VALUES (?, 1, NOW(), NULL, NOW())
+             ON DUPLICATE KEY UPDATE
+                failures = IF(
+                    (locked_until IS NOT NULL AND locked_until <= NOW())
+                    OR last_failure_at < DATE_SUB(NOW(), INTERVAL ? SECOND),
+                    1,
+                    failures + 1
+                ),
+                locked_until = IF(
+                    (locked_until IS NOT NULL AND locked_until <= NOW())
+                    OR last_failure_at < DATE_SUB(NOW(), INTERVAL ? SECOND),
+                    NULL,
+                    locked_until
+                ),
+                last_failure_at = NOW(),
+                updated_at = NOW()'
+        );
+
+        if ($stmt === false) {
+            throw new \RuntimeException('Could not prepare the admin login failure statement.');
+        }
+
+        $stmt->bind_param('sii', $key, $windowSeconds, $windowSeconds);
+        $stmt->execute();
+        $stmt->close();
+
+        return $this->getAdminLoginFailures($key);
+    }
+
+    public function adminLoginLockoutRemaining(string $key): int
+    {
+        $stmt = $this->db->prepare(
+            'SELECT COALESCE(GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), locked_until)), 0) AS remaining
+             FROM php_shield_admin_login_attempts
+             WHERE attempt_key = ?
+             LIMIT 1'
+        );
+
+        if ($stmt === false) {
+            throw new \RuntimeException('Could not prepare the admin login lockout lookup.');
+        }
+
+        $stmt->bind_param('s', $key);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $row = $result instanceof \mysqli_result ? $result->fetch_assoc() : null;
+        $stmt->close();
+
+        return is_array($row) && isset($row['remaining']) && is_numeric($row['remaining'])
+            ? max(0, (int) $row['remaining'])
+            : 0;
+    }
+
+    public function lockAdminLogin(string $key, int $lockoutSeconds): void
+    {
+        $stmt = $this->db->prepare(
+            'UPDATE php_shield_admin_login_attempts
+             SET locked_until = DATE_ADD(NOW(), INTERVAL ? SECOND), updated_at = NOW()
+             WHERE attempt_key = ?'
+        );
+
+        if ($stmt === false) {
+            throw new \RuntimeException('Could not prepare the admin login lockout statement.');
+        }
+
+        $lockoutSeconds = max(1, $lockoutSeconds);
+        $stmt->bind_param('is', $lockoutSeconds, $key);
+        $stmt->execute();
+        $stmt->close();
+    }
+
+    public function clearAdminLoginFailures(string $key): void
+    {
+        $stmt = $this->db->prepare('DELETE FROM php_shield_admin_login_attempts WHERE attempt_key = ?');
+
+        if ($stmt === false) {
+            throw new \RuntimeException('Could not prepare the admin login failure cleanup.');
+        }
+
+        $stmt->bind_param('s', $key);
+        $stmt->execute();
+        $stmt->close();
+    }
+
+    public function claimTotpCounter(string $secret, int $counter): bool
+    {
+        $hash = hash('sha256', $secret);
+        $insert = $this->db->prepare(
+            'INSERT INTO php_shield_totp_counters (secret_hash, last_used_counter, updated_at)
+             VALUES (?, 0, NOW())
+             ON DUPLICATE KEY UPDATE secret_hash = secret_hash'
+        );
+
+        if ($insert === false) {
+            throw new \RuntimeException('Could not prepare the TOTP counter insert.');
+        }
+
+        $insert->bind_param('s', $hash);
+        $insert->execute();
+        $insert->close();
+
+        $update = $this->db->prepare(
+            'UPDATE php_shield_totp_counters
+             SET last_used_counter = ?, updated_at = NOW()
+             WHERE secret_hash = ? AND last_used_counter < ?'
+        );
+
+        if ($update === false) {
+            throw new \RuntimeException('Could not prepare the TOTP counter update.');
+        }
+
+        $update->bind_param('iss', $counter, $hash, $counter);
+        $update->execute();
+        $claimed = $update->affected_rows === 1;
+        $update->close();
+
+        return $claimed;
+    }
+
+    public function lastUsedTotpCounter(string $secret): ?int
+    {
+        $stmt = $this->db->prepare(
+            'SELECT last_used_counter FROM php_shield_totp_counters WHERE secret_hash = ? LIMIT 1'
+        );
+
+        if ($stmt === false) {
+            throw new \RuntimeException('Could not prepare the TOTP counter lookup.');
+        }
+
+        $hash = hash('sha256', $secret);
+        $stmt->bind_param('s', $hash);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $row = $result instanceof \mysqli_result ? $result->fetch_assoc() : null;
+        $stmt->close();
+
+        return is_array($row) && isset($row['last_used_counter']) && is_numeric($row['last_used_counter'])
+            ? (int) $row['last_used_counter']
+            : null;
+    }
+
     public function cleanup(int $retentionDays = 30): array
     {
         return [
@@ -306,6 +453,11 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
             ),
             'attempts' => $this->delete(
                 'DELETE FROM php_shield_failed_attempts WHERE last_attempt_at < DATE_SUB(NOW(), INTERVAL 1 DAY)'
+            ),
+            'admin_logins' => $this->delete(
+                'DELETE FROM php_shield_admin_login_attempts
+                 WHERE last_failure_at < DATE_SUB(NOW(), INTERVAL 1 DAY)
+                   AND (locked_until IS NULL OR locked_until < NOW())'
             ),
         ];
     }
@@ -501,6 +653,20 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
                 last_attempt_at DATETIME NOT NULL,
                 KEY idx_last_attempt (last_attempt_at)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            "CREATE TABLE IF NOT EXISTS php_shield_admin_login_attempts (
+                attempt_key VARCHAR(191) NOT NULL PRIMARY KEY,
+                failures INT UNSIGNED NOT NULL DEFAULT 0,
+                last_failure_at DATETIME NOT NULL,
+                locked_until DATETIME NULL,
+                updated_at DATETIME NOT NULL,
+                KEY idx_last_failure (last_failure_at),
+                KEY idx_locked_until (locked_until)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            "CREATE TABLE IF NOT EXISTS php_shield_totp_counters (
+                secret_hash CHAR(64) NOT NULL PRIMARY KEY,
+                last_used_counter BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                updated_at DATETIME NOT NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
         ];
 
         foreach ($statements as $sql) {
@@ -535,5 +701,26 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         } catch (\mysqli_sql_exception $exception) {
             error_log('PHP-Shield MysqlBlockStore: ' . $exception->getMessage());
         }
+    }
+
+    private function getAdminLoginFailures(string $key): int
+    {
+        $stmt = $this->db->prepare(
+            'SELECT failures FROM php_shield_admin_login_attempts WHERE attempt_key = ? LIMIT 1'
+        );
+
+        if ($stmt === false) {
+            throw new \RuntimeException('Could not prepare the admin login failure lookup.');
+        }
+
+        $stmt->bind_param('s', $key);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $row = $result instanceof \mysqli_result ? $result->fetch_assoc() : null;
+        $stmt->close();
+
+        return is_array($row) && isset($row['failures']) && is_numeric($row['failures'])
+            ? (int) $row['failures']
+            : 0;
     }
 }

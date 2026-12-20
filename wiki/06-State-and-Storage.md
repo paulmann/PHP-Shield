@@ -54,7 +54,7 @@ a 1.x defect) and credentials do not leak into the journal.
 
 ```php
 $stats = $state->stats();   // totals by type and severity, top addresses, active block count
-$state->cleanup(30);        // retention in days: expired blocks, old incidents, stale counters
+$state->cleanup(30);        // retention in days: expired blocks, old incidents, stale counters/admin failures
 ```
 
 Schedule both kinds of cleanup: `cleanup()` for the shield tables and
@@ -64,6 +64,7 @@ Schedule both kinds of cleanup: `cleanup()` for the shield tables and
 DELETE FROM php_shield_ip_blocks        WHERE block_type = 'temporary' AND expires_at <= NOW();
 DELETE FROM php_shield_incidents        WHERE occurred_at < DATE_SUB(NOW(), INTERVAL 30 DAY);
 DELETE FROM php_shield_failed_attempts  WHERE last_attempt_at < DATE_SUB(NOW(), INTERVAL 1 DAY);
+DELETE FROM php_shield_admin_login_attempts WHERE last_failure_at < DATE_SUB(NOW(), INTERVAL 1 DAY) AND (locked_until IS NULL OR locked_until < NOW());
 DELETE FROM php_shield_rate_counters    WHERE window_start < UNIX_TIMESTAMP(NOW()) - 172800;
 DELETE FROM php_shield_ip_reputation    WHERE expires_at <= NOW();
 ```
@@ -75,8 +76,10 @@ DELETE FROM php_shield_ip_reputation    WHERE expires_at <= NOW();
 | `php_shield_ip_blocks` | temporary and permanent blocks, with `severity`, `reason` and `expires_at` |
 | `php_shield_incidents` | the journal: type, severity, description, JSON context, address, user id |
 | `php_shield_failed_attempts` | counters per address with the last attempt time |
+| `php_shield_admin_login_attempts` | server-side admin login failure counter, last failure and `locked_until` keyed `admin_login:<client IP>` |
+| `php_shield_totp_counters` | highest accepted TOTP time-step per SHA-256 of the admin secret; makes codes single-use |
 | `php_shield_reputation_queue` | addresses waiting for an AbuseIPDB lookup (async mode), with attempts and `next_attempt_at` |
-| `php_shield_rate_counters` | fixed-window counter per rate-limit key: window start and hit count |
+| `php_shield_rate_counters` | sliding-window buckets: one row per rate-limit key and window start, with the hit count; the previous bucket is weighted on read |
 | `php_shield_ip_reputation` | cached reputation answers with their expiry |
 
 The schema is `../migrations/schema.sql`. Tables are created on first use while `auto_migrate` is
@@ -91,9 +94,12 @@ The schema is `../migrations/schema.sql`. Tables are created on first use while 
 | `Storage\BlockStoreInterface` | blocks, incidents, statistics — the minimum a state store must do |
 | `Storage\FailedAttemptStoreInterface` | optional: counters and escalation |
 | `Storage\MaintenanceStoreInterface` | optional: retention cleanup and pruning |
+| `Storage\AdminLoginStoreInterface` | optional: persistent admin failure counter, lockout and cleanup |
+| `Storage\TotpReplayStoreInterface` | optional: atomic highest-used TOTP counter per secret |
 
 A minimal custom store implements only the first one and the shield degrades gracefully: counters and
-cleanup simply stop being available. `MysqlBlockStore` implements all three.
+cleanup simply stop being available. The admin path falls back to the session lockout/TOTP counter
+when the optional persistent interfaces are absent; `MysqlBlockStore` implements all of them.
 
 ```php
 $shield = ShieldFactory::createWithComponents($blockStore, $rateLimiter, $config);

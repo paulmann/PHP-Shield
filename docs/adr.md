@@ -26,9 +26,9 @@
 
 **Context**: Blindly trusting `X-Forwarded-For` lets a client choose its own address.
 
-**Decision**: Forwarded headers are honoured only when `REMOTE_ADDR` is in `trusted_proxies`, and the chain is walked **right to left**, skipping trusted hops. The left-most entry is never trusted unless every hop was one of our own proxies.
+**Decision**: Forwarded headers are honoured only when `REMOTE_ADDR` is in `trusted_proxies`, and the chain is walked **right to left**, skipping trusted hops. The left-most entry is never trusted unless every hop was one of our own proxies; a malformed hop stops the walk and falls back to `REMOTE_ADDR`. `X-Real-IP` is only a fallback when `X-Forwarded-For` is absent. Every incident context records the resolved IP and raw `REMOTE_ADDR` (2.2.1).
 
-**Consequences**: correct behaviour behind nginx/ALB, no spoofing, and `trusted_ips` can no longer be reached by a header. Regression covered by `IpResolverTest::testIgnoresSpoofedLeftmostForwardedEntry`.
+**Consequences**: correct behaviour behind nginx/ALB, no spoofing, and `trusted_ips` can no longer be reached by a header. Regression covered by `IpResolverTest` (spoofed left-most entry, multi-hop chain, malformed hop, mapped IPv6) and `ShieldTest` (raw peer context).
 
 ## ADR-004: Storage and Rate-Limiting Interfaces
 
@@ -54,9 +54,9 @@
 
 **Context**: This library runs inside someone else's request path. A database hiccup or an AbuseIPDB outage must not become a total outage of the site.
 
-**Decision**: Every storage call catches `mysqli_sql_exception` and logs it, returning "not blocked"/"no statistics". The reputation layer treats any failure as "no data". A reputation answer that is missing never blocks.
+**Decision**: Request-path storage calls catch `mysqli_sql_exception` and log it, returning "not blocked"/"no statistics". The reputation layer treats any failure as "no data". A reputation answer that is missing never blocks. Admin authentication is the deliberate exception (2.2.1): its login limiter uses `allowStrict()` and its lockout/TOTP stores throw on failure, so `AdminDashboard` denies the login, logs the outage and the dashboard returns 503.
 
-**Consequences**: during an outage the local rules keep working and stops lose state; the alternative (fail closed) turns a shared-hosting incident into a 500 for every visitor. Operators who need fail-closed can implement their own `BlockStoreInterface`.
+**Consequences**: during an outage the local rules keep working and stops lose state; visitor traffic is never blocked by an infrastructure fault. Admin login is intentionally unavailable during such a fault because bypassing its brute-force/replay protection would be worse than a temporary 503. Operators who need different request-path semantics can implement their own `BlockStoreInterface`.
 
 ## ADR-007: One Client for Two AbuseIPDB Communities
 

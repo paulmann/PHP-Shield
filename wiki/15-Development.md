@@ -19,7 +19,7 @@ on the oldest supported version before a release if you touched type declaration
 
 | Gate | Command | What it proves |
 |---|---|---|
-| Unit tests | `composer test` | 120 tests, 273 assertions, no database |
+| Unit tests | `composer test` | 222 tests, 568 assertions, no database |
 | Static analysis | `composer phpstan` | level max, zero errors, `src` including `Admin` |
 | Coding standard | `composer cs-check` | one style, no debates |
 | Syntax | `php -l` over every file | nothing broken by a merge |

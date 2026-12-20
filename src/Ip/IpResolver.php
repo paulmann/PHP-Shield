@@ -13,6 +13,10 @@ use Deynekin\PhpShield\Exception\ConfigurationException;
  * trusted proxy, and the chain is walked from right to left: entries appended
  * by our own proxies are trustworthy, anything further left is client supplied.
  * Reading the left-most entry instead would let any client choose its own IP.
+ *
+ * X-Real-IP is a fallback used only when X-Forwarded-For is absent. An edge
+ * proxy must overwrite X-Real-IP rather than append or pass it through; the
+ * standard append model for X-Forwarded-For is handled by the walk above.
  */
 class IpResolver
 {
@@ -54,25 +58,11 @@ class IpResolver
 
         $chain = $this->forwardedChain($server);
 
-        // Right to left: the closest hop that is not one of our proxies is the client.
-        for ($i = count($chain) - 1; $i >= 0; $i--) {
-            if (!$this->isTrustedProxy($chain[$i])) {
-                return $chain[$i];
-            }
-        }
-
         if ($chain !== []) {
-            // Every hop is a trusted proxy: the left-most entry is our best guess.
-            return $chain[0];
+            return $this->resolveForwardedChain($chain, $remoteAddr);
         }
 
-        $realIp = $this->normalize($this->read($server, self::HEADER_REAL_IP));
-
-        if (filter_var($realIp, FILTER_VALIDATE_IP) !== false) {
-            return $realIp;
-        }
-
-        return $this->asValidIp($remoteAddr);
+        return $this->realIpFallback($server) ?? $this->asValidIp($remoteAddr);
     }
 
     /**
@@ -87,17 +77,38 @@ class IpResolver
             return [];
         }
 
-        $chain = [];
-
         foreach (explode(',', $raw) as $part) {
-            $candidate = $this->normalize($part);
-
-            if (filter_var($candidate, FILTER_VALIDATE_IP) !== false) {
-                $chain[] = $candidate;
-            }
+            // Keep malformed and empty entries: they are not trusted hops and
+            // must stop the right-to-left walk instead of being silently skipped.
+            $chain[] = $this->normalize($part);
         }
 
         return $chain;
+    }
+
+    /**
+     * Walk the chain right to left. An address is accepted only when every
+     * hop to its right is a trusted proxy. If a malformed hop sits to the
+     * right of a candidate, the chain cannot be trusted and REMOTE_ADDR wins.
+     *
+     * @param list<string> $chain
+     */
+    private function resolveForwardedChain(array $chain, string $remoteAddr): string
+    {
+        for ($i = count($chain) - 1; $i >= 0; $i--) {
+            $hop = $chain[$i];
+
+            if (filter_var($hop, FILTER_VALIDATE_IP) === false) {
+                return $this->asValidIp($remoteAddr);
+            }
+
+            if (!$this->isTrustedProxy($hop)) {
+                return $hop;
+            }
+        }
+
+        // Every hop is a trusted proxy: the left-most entry is our best guess.
+        return $chain[0];
     }
 
     /**
@@ -119,6 +130,16 @@ class IpResolver
         return $this->trustedProxies !== [] && CidrMatcher::isTrusted($ip, $this->trustedProxies);
     }
 
+    /**
+     * @param array<string, mixed> $server
+     */
+    private function realIpFallback(array $server): ?string
+    {
+        $realIp = $this->normalize($this->read($server, self::HEADER_REAL_IP));
+
+        return filter_var($realIp, FILTER_VALIDATE_IP) !== false ? $realIp : null;
+    }
+
     private function asValidIp(string $ip): string
     {
         return filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : self::UNKNOWN_IP;
@@ -138,6 +159,24 @@ class IpResolver
             $ip = $matches['address'];
         }
 
-        return $ip;
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            return $ip;
+        }
+
+        $packed = @inet_pton($ip);
+
+        if ($packed === false) {
+            return $ip;
+        }
+
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
+            $mapped = @inet_ntop(substr($packed, 12));
+
+            return $mapped !== false ? $mapped : $ip;
+        }
+
+        $canonical = @inet_ntop($packed);
+
+        return $canonical !== false ? $canonical : $ip;
     }
 }

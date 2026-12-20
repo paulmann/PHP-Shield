@@ -21,11 +21,13 @@ a real deployment of this pattern.
 ## 3. Harden the storage
 
 - [ ] `auto_migrate = false` — no DDL on the request path (`config/production.php` sets this)
-- [ ] `migrations/schema.sql` applied (`php_shield_rate_counters` included), schema drift checked (`tools/db-selftest.php`)
+- [ ] `migrations/schema.sql` applied (including `php_shield_admin_login_attempts`, `php_shield_totp_counters` and `php_shield_rate_counters`), schema drift checked (`tools/db-selftest.php`)
+- [ ] if upgrading from 2.2.0: reviewed the V-11 IPv4-mapped IPv6 note in `migrations/schema.sql`
 - [ ] the database user of the shield has no `DROP`, `GRANT` or `FILE` privilege
 - [ ] `DatabaseRateLimiter::prune()` and `cleanup()` are scheduled
 - [ ] `tools/reputation-worker.php` runs from cron every minute when `ip_reputation.enabled` is true
-  (async mode); `--status` shows the queue size
+  (async mode); `--status` shows the queue size. Set non-empty `DB_HOST`, `DB_USER`, `DB_PASS` and
+  `DB_NAME` explicitly — the worker has no localhost/root/empty-password fallback
 - [ ] The reputation queue is drained: `SELECT COUNT(*) FROM php_shield_reputation_queue` stays small;
   `ip_reputation.max_queue` caps it if the worker stops
 
@@ -48,7 +50,9 @@ a real deployment of this pattern.
 - [ ] `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME` set in the environment — the panel refuses to start otherwise
 - [ ] HTTPS only, `cookie_secure` resolved from `$_SERVER['HTTPS']` (or set to `true` by `config/production.php`)
 - [ ] `admin.allowed_ips` filled (the panel warns while it is empty)
-- [ ] `admin.totp_secret` configured if the panel is reachable from outside a trusted network
+- [ ] `admin.totp_secret` configured if the panel is reachable from outside a trusted network; it must be valid base32 decoding to at least 16 bytes (invalid secrets fail at startup), and accepted codes are single-use
+- [ ] a custom external config is allowed explicitly via `PHP_SHIELD_CONFIG_DIR` (`PHP_SHIELD_CONFIG` must stay inside the project or that directory)
+- [ ] verify the admin login limiter/lockout fail-closed behaviour (503 on unavailable state) and keep the visitor path fail-open
 - [ ] path restricted at the web-server level (allowlist, VPN or HTTP auth)
 - [ ] no secret in the dashboard's configuration file (`/public/admin/config.php` is git-ignored)
 - [ ] review the admin audit log (`admin_*` incidents) after the first login

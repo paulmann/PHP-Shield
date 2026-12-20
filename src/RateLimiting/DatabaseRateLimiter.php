@@ -5,17 +5,15 @@ declare(strict_types=1);
 namespace Deynekin\PhpShield\RateLimiting;
 
 /**
- * Fixed-window counter rate limiter on MySQL.
+ * Sliding-window counter rate limiter on MySQL.
  *
- * One row per key holds the current window start and hit count, updated with
- * a single atomic INSERT ... ON DUPLICATE KEY UPDATE, so the table stays
- * small instead of growing by one row per request. Suitable for low and
- * medium traffic; use RedisRateLimiter for high concurrency.
- *
- * Rows are never removed automatically: schedule prune() (or the SQL in
- * migrations/schema.sql) so expired windows do not accumulate.
+ * Each request atomically increments a row keyed by the rate key and the
+ * current window bucket. The previous bucket is weighted by the time left in
+ * the current window (weighted two-bucket approximation), so crossing a window
+ * boundary no longer grants a second full allowance. Old buckets are removed
+ * by prune().
  */
-class DatabaseRateLimiter implements RateLimiterInterface
+class DatabaseRateLimiter implements RateLimiterInterface, StrictRateLimiterInterface
 {
     private const TABLE = 'php_shield_rate_counters';
 
@@ -32,53 +30,66 @@ class DatabaseRateLimiter implements RateLimiterInterface
 
     public function allow(string $key, int $limit, int $windowSeconds): bool
     {
-        $limit = max(1, $limit);
-        $windowSeconds = max(1, $windowSeconds);
-        $now = time();
-        $windowStart = $now - ($now % $windowSeconds);
-        $storageKey = $this->storageKey($key);
-
         try {
-            $stmt = $this->db->prepare(
-                'INSERT INTO ' . self::TABLE . ' (rate_key, window_start, hits, updated_at)
-                 VALUES (?, ?, 1, NOW())
-                 ON DUPLICATE KEY UPDATE
-                     hits = IF(window_start = VALUES(window_start), hits + 1, 1),
-                     window_start = VALUES(window_start),
-                     updated_at = NOW()'
-            );
-
-            if ($stmt === false) {
-                return true;
-            }
-
-            $stmt->bind_param('si', $storageKey, $windowStart);
-            $stmt->execute();
-            $stmt->close();
-        } catch (\mysqli_sql_exception $exception) {
+            return $this->consume($key, $limit, $windowSeconds);
+        } catch (\Throwable $exception) {
             error_log('PHP-Shield DatabaseRateLimiter: ' . $exception->getMessage());
 
-            return true;
-        }
-
-        $hits = $this->currentHits($storageKey, $windowStart);
-
-        if ($hits === null) {
             // Fail open: a database problem must not block every visitor.
             return true;
         }
+    }
 
-        return $hits <= $limit;
+    public function allowStrict(string $key, int $limit, int $windowSeconds): bool
+    {
+        return $this->consume($key, $limit, $windowSeconds);
+    }
+
+    private function consume(string $key, int $limit, int $windowSeconds): bool
+    {
+        $windowSeconds = max(1, $windowSeconds);
+        $now = time();
+        $windowStart = SlidingWindowCounter::windowStart($now, $windowSeconds);
+        $previousStart = $windowStart - $windowSeconds;
+        $currentKey = $this->bucketKey($key, $windowStart);
+        $previousKey = $this->bucketKey($key, $previousStart);
+
+        $this->recordHit($currentKey, $windowStart);
+        $current = $this->hits($currentKey, $windowStart);
+        $previous = $this->hits($previousKey, $previousStart);
+
+        return SlidingWindowCounter::allows(
+            $current,
+            $previous,
+            $windowSeconds,
+            $now - $windowStart,
+            max(1, $limit)
+        );
     }
 
     public function getRemaining(string $key, int $limit, int $windowSeconds): int
     {
         $windowSeconds = max(1, $windowSeconds);
         $now = time();
-        $windowStart = $now - ($now % $windowSeconds);
-        $hits = $this->currentHits($this->storageKey($key), $windowStart);
+        $windowStart = SlidingWindowCounter::windowStart($now, $windowSeconds);
+        $previousStart = $windowStart - $windowSeconds;
 
-        return max(0, $limit - ($hits ?? 0));
+        try {
+            $current = $this->hits($this->bucketKey($key, $windowStart), $windowStart);
+            $previous = $this->hits($this->bucketKey($key, $previousStart), $previousStart);
+        } catch (\Throwable $exception) {
+            error_log('PHP-Shield DatabaseRateLimiter: ' . $exception->getMessage());
+
+            return max(0, $limit);
+        }
+
+        return SlidingWindowCounter::remaining(
+            $current,
+            $previous,
+            $windowSeconds,
+            $now - $windowStart,
+            max(1, $limit)
+        );
     }
 
     /**
@@ -110,7 +121,28 @@ class DatabaseRateLimiter implements RateLimiterInterface
         }
     }
 
-    private function currentHits(string $key, int $windowStart): ?int
+    private function recordHit(string $bucketKey, int $windowStart): void
+    {
+        try {
+            $stmt = $this->db->prepare(
+                'INSERT INTO ' . self::TABLE . ' (rate_key, window_start, hits, updated_at)
+                 VALUES (?, ?, 1, NOW())
+                 ON DUPLICATE KEY UPDATE hits = hits + 1, updated_at = NOW()'
+            );
+
+            if ($stmt === false) {
+                throw new \RuntimeException('Could not prepare the rate-counter statement.');
+            }
+
+            $stmt->bind_param('si', $bucketKey, $windowStart);
+            $stmt->execute();
+            $stmt->close();
+        } catch (\mysqli_sql_exception $exception) {
+            throw new \RuntimeException('Rate counter write failed: ' . $exception->getMessage(), 0, $exception);
+        }
+    }
+
+    private function hits(string $bucketKey, int $windowStart): int
     {
         try {
             $stmt = $this->db->prepare(
@@ -118,28 +150,38 @@ class DatabaseRateLimiter implements RateLimiterInterface
             );
 
             if ($stmt === false) {
-                return null;
+                throw new \RuntimeException('Could not prepare the rate-counter lookup.');
             }
 
-            $stmt->bind_param('si', $key, $windowStart);
+            $stmt->bind_param('si', $bucketKey, $windowStart);
             $stmt->execute();
             $result = $stmt->get_result();
 
             if (!$result instanceof \mysqli_result) {
                 $stmt->close();
-
-                return null;
+                throw new \RuntimeException('Rate counter lookup returned no result.');
             }
 
             $row = $result->fetch_assoc();
             $stmt->close();
 
-            return is_array($row) && isset($row['hits']) && is_numeric($row['hits']) ? (int) $row['hits'] : null;
-        } catch (\mysqli_sql_exception $exception) {
-            error_log('PHP-Shield DatabaseRateLimiter: ' . $exception->getMessage());
+            if (!is_array($row)) {
+                return 0;
+            }
 
-            return null;
+            if (!isset($row['hits']) || !is_numeric($row['hits'])) {
+                throw new \RuntimeException('Rate counter row is malformed.');
+            }
+
+            return (int) $row['hits'];
+        } catch (\mysqli_sql_exception $exception) {
+            throw new \RuntimeException('Rate counter read failed: ' . $exception->getMessage(), 0, $exception);
         }
+    }
+
+    private function bucketKey(string $key, int $windowStart): string
+    {
+        return $this->storageKey($key . ':' . $windowStart);
     }
 
     private function storageKey(string $key): string

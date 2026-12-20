@@ -12,8 +12,10 @@ declare(strict_types=1);
 
 use Deynekin\PhpShield\Admin\AdminAccess;
 use Deynekin\PhpShield\Admin\AdminDashboard;
+use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\RateLimiting\DatabaseRateLimiter;
 use Deynekin\PhpShield\Storage\MysqlBlockStore;
+use Deynekin\PhpShield\Support\ConfigPath;
 use Deynekin\PhpShield\Support\SecurityHeaders;
 
 require_once __DIR__ . '/../../vendor/autoload.php';
@@ -22,14 +24,23 @@ SecurityHeaders::send([
     'Content-Security-Policy' => "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 ]);
 
-$configFile = __DIR__ . '/../../config/default.php';
-$override = getenv('PHP_SHIELD_CONFIG');
+$projectRoot = dirname(__DIR__, 2);
 
-if (is_string($override) && $override !== '' && is_file($override)) {
-    $configFile = $override;
+try {
+    $configFile = ConfigPath::resolve(
+        $projectRoot,
+        $projectRoot . '/config/default.php',
+        getenv('PHP_SHIELD_CONFIG'),
+        getenv('PHP_SHIELD_CONFIG_DIR')
+    );
+} catch (ConfigurationException $exception) {
+    error_log('PHP-Shield admin: rejected configuration path: ' . $exception->getMessage());
+    http_response_code(500);
+    header('Content-Type: text/plain; charset=utf-8');
+    exit('Configuration path rejected.');
 }
 
-$config = is_file($configFile) ? require $configFile : [];
+$config = require $configFile;
 
 if (!is_array($config)) {
     $config = [];
@@ -122,6 +133,9 @@ if ($method === 'POST' && $action !== '') {
             if ($lastError === 'rate_limited' || $lastError === 'locked') {
                 http_response_code(429);
                 $error = 'Too many login attempts. Try again later.';
+            } elseif ($lastError === 'rate_limiter_unavailable' || $lastError === 'auth_state_unavailable') {
+                http_response_code(503);
+                $error = 'Login is temporarily unavailable.';
             } elseif ($lastError === 'disabled') {
                 http_response_code(403);
                 $error = 'Login is disabled by configuration.';

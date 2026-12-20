@@ -167,7 +167,7 @@ $shield = ShieldFactory::createWithComponents(
     'reason'   => 'threat_detected',    // machine-readable code
     'detail'   => '...',                // human-readable text
     'score'    => 90,                   // accumulated score
-    'findings' => ['xss', 'sql_injection'],
+    'findings' => ['security_policy_violation'], // rule names only when expose_findings=true
 ]
 ```
 
@@ -291,8 +291,8 @@ La limitación de tasa tiene su propia ventana corta (`rate_limit_block_duration
 
 | Backend | Cómo cuenta | Cuándo usarlo |
 |---|---|---|
-| `DatabaseRateLimiter` | un contador atómico de ventana fija sobre `php_shield_rate_counters` (una fila por clave y ventana) | tráfico bajo y medio; llamar a `prune()` según una programación |
-| `RedisRateLimiter` | `INCR` + `EXPIRE` atómicos | tráfico concurrente; falla en abierto y deja constancia si Redis no está disponible |
+| `DatabaseRateLimiter` | ventana deslizante ponderada de dos cubos sobre `php_shield_rate_counters`: una fila atómica por clave y cubo de ventana; el cubo anterior se pondera por el tiempo restante de la ventana actual | tráfico bajo y medio; llamar a `prune()` según una programación |
+| `RedisRateLimiter` | un único script Lua atómico actualiza un hash por clave (inicio de ventana, aciertos actual y anterior) y su TTL; el cubo anterior se pondera | tráfico concurrente; los visitantes fallan en abierto si Redis cae (con log), el login de admin falla cerrado |
 
 Los límites predeterminados son 60/minuto, 1 000/hora y 10 000/día por dirección y endpoint. Ambos backends implementan `RateLimiterInterface`, así que se puede conectar un limitador existente.
 
@@ -319,17 +319,17 @@ $state->cleanup(30);        // retention: expired blocks, old incidents, stale c
 
 Cuando un contador de intentos fallidos alcanza `max_failed_attempts` (25), la siguiente solicitud desde esa dirección se bloquea una vez y el contador se restablece.
 
-Tablas: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. Todas las expiraciones las calcula la base de datos (`NOW()`, `DATE_ADD`), de modo que una diferencia de zona horaria entre PHP y MySQL no puede hacer expirar un bloqueo recién creado.
+Tablas: `php_shield_ip_blocks`, `php_shield_incidents`, `php_shield_failed_attempts`, `php_shield_admin_login_attempts`, `php_shield_totp_counters`, `php_shield_rate_counters`, `php_shield_ip_reputation`, `php_shield_reputation_queue`. Todas las expiraciones las calcula la base de datos (`NOW()`, `DATE_ADD`), de modo que una diferencia de zona horaria entre PHP y MySQL no puede hacer expirar un bloqueo recién creado.
 
 ## Panel de administración
 
 `public/admin/index.php` — estadísticas, bloqueos activos, bloqueo y desbloqueo manuales, configuración enmascarada.
 
 - cada POST, incluido el inicio de sesión, lleva un token anti-CSRF por sesión que rota tras cada cambio de estado exitoso;
-- el inicio de sesión está limitado por IP mediante el limitador (`admin.login_limit` / `admin.login_window`) y por sesión (5 fallos → 5 min de bloqueo); el id de sesión se regenera al iniciar sesión;
+- el inicio de sesión está limitado por IP mediante el limitador (`admin.login_limit` / `admin.login_window`); un contador de fallos del servidor (`php_shield_admin_login_attempts`, 5 fallos → 5 min) sobrevive a la pérdida de sesión, con el bloqueo de sesión como defensa adicional; el throttle de admin falla cerrado (503 + log) si el backend no está disponible; el id de sesión se regenera al iniciar sesión;
 - la cookie de sesión es `HttpOnly`, `SameSite=Strict`, `Secure` en HTTPS, con modo estricto de sesión activado;
 - el volcado de la configuración enmascara contraseñas, tokens y claves antes de renderizarse;
-- la 2FA TOTP opcional (`admin.totp_secret`, RFC 6238, 30 s, 6 dígitos) se exige cuando está configurada;
+- la 2FA TOTP opcional (`admin.totp_secret`, RFC 6238, 30 s, 6 dígitos; base32 válido que decodifique al menos 16 bytes) se exige cuando está configurada; los pasos aceptados son de un solo uso (el replay desde una sesión nueva falla) y los secretos inválidos lanzan `ConfigurationException`;
 - las acciones de administración (inicio y cierre de sesión, bloqueo, desbloqueo) se escriben en el diario de incidentes como registros `admin_*` y se muestran en el panel;
 - el panel exige `DB_HOST`, `DB_USER`, `DB_PASS` y `DB_NAME` del entorno (sin recurrir a `root` ni a una contraseña vacía);
 - una **lista blanca de IP** (`admin.allowed_ips`, **desactivada por defecto** y mostrada como aviso en el panel) puede restringir el panel a redes conocidas; una dirección fuera de la lista recibe `403` antes de que el dashboard abra una conexión a la base de datos.
@@ -375,7 +375,7 @@ Las decisiones de diseño, las alternativas y sus consecuencias quedan recogidas
 ## Pruebas
 
 ```bash
-composer test          # PHPUnit, 184 tests, no database needed
+composer test          # PHPUnit, 222 tests, no database needed
 composer phpstan       # level max, zero errors
 composer cs-check      # coding standard
 

@@ -39,4 +39,21 @@ class TotpTest extends TestCase
         $this->assertSame(6, strlen($code));
         $this->assertMatchesRegularExpression('/^\d{6}$/', $code);
     }
+
+    public function testVerifyWithCounterReturnsTheMatchedStep(): void
+    {
+        $this->assertSame(1, Totp::verifyWithCounter(self::RFC_SECRET, '287082', 1, 59));
+        $this->assertNull(Totp::verifyWithCounter(self::RFC_SECRET, '287082', 1, 119));
+        $this->assertNull(Totp::verifyWithCounter(self::RFC_SECRET, '000000', 0, 59));
+    }
+
+    public function testConfiguredSecretMustBeValidBase32WithEnoughEntropy(): void
+    {
+        $this->assertTrue(Totp::isValidSecret(self::RFC_SECRET));
+        $this->assertTrue(Totp::isValidSecret('gezd gnbv gy3t qojq gezd gnbv gy3t qojq'));
+        $this->assertFalse(Totp::isValidSecret('not-base32!'));
+        $this->assertFalse(Totp::isValidSecret('ABCDEFGHIJKLMNOP'));
+        $this->assertFalse(Totp::isValidSecret(''));
+        $this->assertFalse(Totp::isValidSecret('JBSW=Y3DP'));
+    }
 }

@@ -46,11 +46,54 @@ class IpResolverTest extends TestCase
         $this->assertSame('203.0.113.42', $resolver->resolve($server));
     }
 
+    public function testXRealIpIsIgnoredWhenRemoteAddrIsNotATrustedProxy(): void
+    {
+        $resolver = new IpResolver(['10.0.0.0/8']);
+        $server = [
+            'REMOTE_ADDR' => '203.0.113.5',
+            'HTTP_X_REAL_IP' => '127.0.0.1',
+        ];
+
+        $this->assertSame('203.0.113.5', $resolver->resolve($server));
+    }
+
+    public function testXRealIpIsIgnoredWhenForwardedForIsPresent(): void
+    {
+        $resolver = new IpResolver(['10.0.0.0/8']);
+        $server = [
+            'REMOTE_ADDR' => '10.0.0.5',
+            'HTTP_X_FORWARDED_FOR' => '203.0.113.44',
+            'HTTP_X_REAL_IP' => '127.0.0.1',
+        ];
+
+        $this->assertSame('203.0.113.44', $resolver->resolve($server));
+    }
+
     public function testStripsIpv6ZoneId(): void
     {
         $resolver = new IpResolver([]);
         $server = ['REMOTE_ADDR' => 'fe80::1%eth0'];
         $this->assertSame('fe80::1', $resolver->resolve($server));
+    }
+
+    public function testIpv4MappedIpv6SharesTheIpv4StorageKey(): void
+    {
+        $resolver = new IpResolver([]);
+
+        $this->assertSame('203.0.113.5', $resolver->resolve(['REMOTE_ADDR' => '::ffff:203.0.113.5']));
+        $this->assertSame('203.0.113.5', $resolver->resolve(['REMOTE_ADDR' => '::ffff:cb00:7105']));
+        $this->assertSame('2001:db8::1', $resolver->resolve(['REMOTE_ADDR' => '2001:0DB8:0:0::1']));
+    }
+
+    public function testMappedTrustedProxyAddressIsNormalizedBeforeMatching(): void
+    {
+        $resolver = new IpResolver(['10.0.0.0/8']);
+        $server = [
+            'REMOTE_ADDR' => '::ffff:10.0.0.5',
+            'HTTP_X_FORWARDED_FOR' => '203.0.113.44',
+        ];
+
+        $this->assertSame('203.0.113.44', $resolver->resolve($server));
     }
 
     public function testIgnoresSpoofedLeftmostForwardedEntry(): void
@@ -76,6 +119,31 @@ class IpResolverTest extends TestCase
         ];
 
         $this->assertSame('198.51.100.7', $resolver->resolve($server));
+    }
+
+    public function testMultiHopChainWithUntrustedLeftHopIsNotHonored(): void
+    {
+        $resolver = new IpResolver(['10.0.0.0/8', '192.0.2.0/24']);
+        $server = [
+            'REMOTE_ADDR' => '10.0.0.5',
+            // The client prepended 198.51.100.99. Two proxies appended their
+            // peers; the right-most untrusted hop is the actual client.
+            'HTTP_X_FORWARDED_FOR' => '198.51.100.99, 203.0.113.44, 192.0.2.10',
+        ];
+
+        $this->assertSame('203.0.113.44', $resolver->resolve($server));
+    }
+
+    public function testMalformedHopToTheRightBreaksTheChain(): void
+    {
+        $resolver = new IpResolver(['10.0.0.0/8']);
+        $server = [
+            'REMOTE_ADDR' => '10.0.0.5',
+            // 198.51.100.7 has a non-IP hop between it and the trusted edge.
+            'HTTP_X_FORWARDED_FOR' => '198.51.100.7, not-an-ip, 10.0.0.4',
+        ];
+
+        $this->assertSame('10.0.0.5', $resolver->resolve($server));
     }
 
     public function testFallsBackToLeftmostWhenEveryHopIsTrusted(): void

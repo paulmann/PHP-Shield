@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Deynekin\PhpShield\Tests;
 
+use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\Middleware\SecurityMiddleware;
 use Deynekin\PhpShield\Tests\Support\InMemoryBlockStore;
 use PHPUnit\Framework\TestCase;
@@ -138,6 +139,34 @@ class SecurityMiddlewareTest extends TestCase
         $middleware->blockIp('203.0.113.5', 'should not block');
 
         $this->assertArrayNotHasKey('203.0.113.5', $this->store->blocks);
+    }
+
+    public function testTrustedIpsRejectsUnspecifiedAddress(): void
+    {
+        $this->expectException(ConfigurationException::class);
+
+        $this->middleware(['trusted_ips' => ['0.0.0.0']]);
+    }
+
+    public function testTrustedIpsRejectsCatchAllRanges(): void
+    {
+        $this->expectException(ConfigurationException::class);
+
+        $this->middleware(['trusted_ips' => ['0.0.0.0/0']]);
+    }
+
+    public function testTrustedIpsRejectsIpv6CatchAllRange(): void
+    {
+        $this->expectException(ConfigurationException::class);
+
+        $this->middleware(['trusted_ips' => ['::/0']]);
+    }
+
+    public function testTrustedIpsRejectsInvalidRange(): void
+    {
+        $this->expectException(ConfigurationException::class);
+
+        $this->middleware(['trusted_ips' => ['not-a-cidr']]);
     }
 
     /**

@@ -39,6 +39,11 @@ return [
     'challenge_threshold' => 30,
     'suspicious_threshold' => 20, // journaled once per 10 minutes, never blocked
 
+    // Include matched rule names (e.g. xss, sql_injection) in the decision's
+    // findings array returned to callers. Off by default: detailed names stay
+    // in the incident journal, while callers get a generic reason.
+    'expose_findings' => false,
+
     // Journal throttle for repeated monitor/flag findings from one address.
     'incident_throttle_seconds' => 600,
 
@@ -62,7 +67,8 @@ return [
     'auto_migrate' => true,
 
     // Loopback only by default. Add your office/monitoring ranges explicitly:
-    // every address listed here bypasses all checks.
+    // every address listed here bypasses all checks. Invalid entries and
+    // catch-all ranges (0.0.0.0, 0.0.0.0/0, ::/0) are rejected at construction.
     'trusted_ips' => [
         '127.0.0.1',
         '::1'

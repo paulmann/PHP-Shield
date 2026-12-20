@@ -41,7 +41,28 @@ CREATE TABLE IF NOT EXISTS php_shield_failed_attempts (
     KEY idx_last_attempt (last_attempt_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Fixed-window rate limit counters: one row per key and window.
+-- Server-side brute-force lockout for the admin dashboard. Key format:
+-- admin_login:<client IP>. Kept apart from the frontend failed-attempt counter.
+CREATE TABLE IF NOT EXISTS php_shield_admin_login_attempts (
+    attempt_key VARCHAR(191) NOT NULL PRIMARY KEY,
+    failures INT UNSIGNED NOT NULL DEFAULT 0,
+    last_failure_at DATETIME NOT NULL,
+    locked_until DATETIME NULL,
+    updated_at DATETIME NOT NULL,
+    KEY idx_last_failure (last_failure_at),
+    KEY idx_locked_until (locked_until)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Highest accepted TOTP time-step per admin secret (hash = SHA-256 of the
+-- base32 secret). A code whose counter is <= last_used_counter is rejected.
+CREATE TABLE IF NOT EXISTS php_shield_totp_counters (
+    secret_hash CHAR(64) NOT NULL PRIMARY KEY,
+    last_used_counter BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Sliding-window rate limit buckets: one row per key and window bucket.
+-- The previous bucket is weighted by the time left in the current window.
 -- The 2.1 table php_shield_rate_limit held one row per request and is no
 -- longer written; it can be dropped after upgrading.
 CREATE TABLE IF NOT EXISTS php_shield_rate_counters (
@@ -67,9 +88,19 @@ CREATE TABLE IF NOT EXISTS php_shield_ip_reputation (
 --       ADD COLUMN severity ENUM('low','medium','high','critical') NOT NULL DEFAULT 'medium'
 --       AFTER block_type;
 
+-- Upgrade note (V-11, 2.2.1): IpResolver now canonicalizes valid IPv6 and
+-- stores IPv4-mapped IPv6 ("::ffff:1.2.3.4") as plain IPv4 "1.2.3.4".
+-- Existing rows keep the old spelling and will not match the new key. Review
+-- active blocks before upgrading:
+--   SELECT ip_address, expires_at FROM php_shield_ip_blocks
+--    WHERE LOWER(ip_address) LIKE '::ffff:%';
+-- Re-add/merge such blocks under the dotted IPv4 key, then remove the old row.
+-- Historical incident rows may stay as recorded under the old address.
+
 -- Maintenance, to be scheduled (cron / event scheduler):
 --   DELETE FROM php_shield_rate_counters WHERE window_start < UNIX_TIMESTAMP(NOW()) - 172800;
 --   DELETE FROM php_shield_ip_blocks WHERE block_type = 'temporary' AND expires_at <= NOW();
 --   DELETE FROM php_shield_incidents WHERE occurred_at < DATE_SUB(NOW(), INTERVAL 30 DAY);
 --   DELETE FROM php_shield_failed_attempts WHERE last_attempt_at < DATE_SUB(NOW(), INTERVAL 1 DAY);
+--   DELETE FROM php_shield_admin_login_attempts WHERE last_failure_at < DATE_SUB(NOW(), INTERVAL 1 DAY) AND (locked_until IS NULL OR locked_until < NOW());
 --   DELETE FROM php_shield_ip_reputation WHERE expires_at <= NOW();

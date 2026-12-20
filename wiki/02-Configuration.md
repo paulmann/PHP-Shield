@@ -14,7 +14,7 @@ configuration through `Support\Config` — a wrong type, an unknown mode or an u
 | `enable_header_scanning` | `true` | scan request headers (User-Agent and `scan_headers`) |
 | `scan_request_uri` | `true` | also scan `REQUEST_URI`: parameters that never reach the application still hit the server |
 | `scan_raw_body` | `true` | scan the raw body; JSON is unpacked recursively, the caller may pass it as the fifth `inspect()` argument |
-| `max_body_scan_bytes` | `65536` | hard limit for body scanning |
+| `max_body_scan_bytes` | `65536` | hard limit for body scanning; a declared `Content-Length` above it skips the `php://input` read entirely |
 | `scan_headers` | `HTTP_REFERER`, `HTTP_ORIGIN`, `HTTP_COOKIE`, `HTTP_X_FORWARDED_FOR`, `HTTP_X_REAL_IP` | extra request headers checked with every enabled rule |
 | `incident_throttle_seconds` | `600` | repeated monitor/flag findings from one address are journaled at most once per window |
 
@@ -25,6 +25,7 @@ configuration through `Support\Config` — a wrong type, an unknown mode or an u
 | `block_threshold` | `50` | score that blocks in `block` mode |
 | `challenge_threshold` | `30` | score refused in `challenge` mode |
 | `suspicious_threshold` | `20` | journaled once per 10 minutes, never blocked |
+| `expose_findings` | `false` | return matched rule names in the decision's `findings`; by default callers get the generic `security_policy_violation` and details stay in the incident journal |
 | `block_duration` | `3600` | base lifetime in seconds, multiplied by the severity |
 | `rate_limit_block_duration` | `300` | block applied when a rate limit breaks |
 | `max_failed_attempts` | `25` | failed logins before an address is blocked once; `0` disables |
@@ -37,7 +38,7 @@ hours. A permanent block is never automatic.
 
 | Key | Default | Notes |
 |---|---|---|
-| `trusted_ips` | `127.0.0.1`, `::1` | every address here bypasses **all** checks and is never counted |
+| `trusted_ips` | `127.0.0.1`, `::1` | every address here bypasses **all** checks and is never counted; invalid entries, bare `0.0.0.0`/`::` and catch-all `/0` ranges raise `ConfigurationException` at construction |
 | `trusted_proxies` | empty | only these may set `X-Forwarded-For` / `X-Real-IP`; the chain is read right to left; invalid ranges and catch-all ranges (`0.0.0.0/0`, `::/0`) raise `ConfigurationException` |
 
 Keep both lists short. A `trusted_ips` entry that a client can reach through a spoofed forwarded
@@ -104,13 +105,23 @@ Full behaviour, quota handling and the fallback ladder: [IP reputation](04-IP-Re
 | `admin.session_timeout` | `3600` | idle timeout in seconds |
 | `admin.cookie_samesite` | `Strict` | `Strict`, `Lax` or `None` |
 | `admin.cookie_secure` | `null` | `null` decides from `$_SERVER['HTTPS']` |
-| `admin.login_limit` | `5` | login attempts per IP per window through the rate limiter |
+| `admin.login_limit` | `5` | login attempts per IP per window through the rate limiter; the admin path is fail-closed on limiter errors |
 | `admin.login_window` | `300` | login throttle window in seconds |
-| `admin.totp_secret` | empty | optional base32 TOTP secret (RFC 6238, 30 s, 6 digits) |
+| `admin.totp_secret` | empty | optional base32 TOTP secret (RFC 6238, 30 s, 6 digits) that must decode to at least 16 bytes; accepted time-steps are single-use |
 | `admin.allowed_ips` | empty | dashboard IP allowlist; empty is disabled and shows a warning in the panel |
 
 The dashboard also needs `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME` in the environment; there is
 no fallback to `root` or an empty password.
+
+Failed admin logins are counted server-side in `php_shield_admin_login_attempts` (key
+`admin_login:<client IP>`, five failures → five-minute lockout); the session lockout is kept as
+defense in depth. A limiter or lockout-store error makes `authenticate()` refuse the login and log
+the outage rather than silently fail open.
+
+The dashboard and `tools/reputation-worker.php` accept `PHP_SHIELD_CONFIG` only if its
+`realpath()` is inside the project root or inside an operator-approved directory named by
+`PHP_SHIELD_CONFIG_DIR`. An invalid override is logged and rejected (admin: HTTP 500; worker:
+exit 2). See also [Reverse proxies](09-Reverse-Proxies.md) for the forwarding-header rules.
 
 ## A production-shaped configuration
 

@@ -30,6 +30,8 @@ use Deynekin\PhpShield\ThreatIntel\ReputationChecker;
  */
 final class Shield
 {
+    private const GENERIC_FINDING = 'security_policy_violation';
+
     private const REQUEST_URI_FIELD = '__request_uri';
 
     private const RAW_BODY_FIELD = '__raw_body';
@@ -103,7 +105,7 @@ final class Shield
             return self::deny(403, 'ip_blocked', 'This address is blocked by the request firewall.');
         }
 
-        $failedAttempts = $this->escalateFailedAttempts($ip, $userId);
+        $failedAttempts = $this->escalateFailedAttempts($ip, $userId, $server);
 
         if ($failedAttempts !== null) {
             return $failedAttempts;
@@ -111,22 +113,22 @@ final class Shield
 
         $mode = $this->config->mode();
 
-        $rateDecision = $this->inspectRateLimits($ip, $endpoint, $mode, $userId);
+        $rateDecision = $this->inspectRateLimits($ip, $endpoint, $mode, $userId, $server);
 
         if ($rateDecision !== null) {
             return $rateDecision;
         }
 
-        $reputationDecision = $this->inspectReputation($ip, $mode, $userId);
+        $reputationDecision = $this->inspectReputation($ip, $mode, $userId, $server);
 
         if ($reputationDecision !== null) {
             return $reputationDecision;
         }
 
         if ($this->config->bool('enable_content_scanning', true)) {
-            $scanData = $this->appendRawBody($this->scanPayload($requestData, $server), $rawBody);
+            $scanData = $this->appendRawBody($this->scanPayload($requestData, $server), $rawBody, $server);
             $threats = $this->scanData($scanData);
-            $decision = $this->judgeThreats($threats, $ip, $mode, $userId, $requestData);
+            $decision = $this->judgeThreats($threats, $ip, $mode, $userId, $requestData, $server);
 
             if ($decision !== null) {
                 return $decision;
@@ -220,9 +222,10 @@ final class Shield
     }
 
     /**
+     * @param array<string, mixed> $server
      * @return array{blocked: bool, status: int, reason: string, detail: string, score: int, findings: list<string>}|null
      */
-    private function escalateFailedAttempts(string $ip, ?int $userId): ?array
+    private function escalateFailedAttempts(string $ip, ?int $userId, array $server): ?array
     {
         $max = $this->middleware->maxFailedAttempts();
 
@@ -237,7 +240,7 @@ final class Shield
             'too_many_failures',
             "Blocked after {$max} failed attempts",
             SecurityMiddleware::SEVERITY_HIGH,
-            [],
+            $this->incidentContext([], $server, $ip),
             $userId
         );
 
@@ -245,9 +248,10 @@ final class Shield
     }
 
     /**
+     * @param array<string, mixed> $server
      * @return array{blocked: bool, status: int, reason: string, detail: string, score: int, findings: list<string>}|null
      */
-    private function inspectRateLimits(string $ip, string $endpoint, string $mode, ?int $userId): ?array
+    private function inspectRateLimits(string $ip, string $endpoint, string $mode, ?int $userId, array $server): ?array
     {
         foreach ($this->config->rateLimits() as $name => $limit) {
             if ($this->rateLimiter->allow("rate:{$ip}:{$endpoint}:{$name}", $limit['limit'], $limit['window'])) {
@@ -260,7 +264,7 @@ final class Shield
                     'rate_limit',
                     "Rate limit '{$name}' exceeded",
                     SecurityMiddleware::SEVERITY_MEDIUM,
-                    ['endpoint' => $endpoint],
+                    $this->incidentContext(['endpoint' => $endpoint], $server, $ip),
                     $userId
                 );
             }
@@ -283,9 +287,10 @@ final class Shield
     }
 
     /**
+     * @param array<string, mixed> $server
      * @return array{blocked: bool, status: int, reason: string, detail: string, score: int, findings: list<string>}|null
      */
-    private function inspectReputation(string $ip, string $mode, ?int $userId): ?array
+    private function inspectReputation(string $ip, string $mode, ?int $userId, array $server): ?array
     {
         if (!$this->reputation instanceof ReputationChecker || !$this->reputation->isEnabled()) {
             return null;
@@ -310,7 +315,7 @@ final class Shield
                     'ip_reputation',
                     "Abuse confidence score {$score} from {$reputation->provider}",
                     $severity,
-                    $reputation->toArray(),
+                    $this->incidentContext($reputation->toArray(), $server, $ip),
                     $userId
                 );
             }
@@ -326,7 +331,7 @@ final class Shield
                 'ip_reputation',
                 'This address has a bad reputation.',
                 $score,
-                ['ip_reputation:' . $reputation->provider]
+                $this->publicFindings(['ip_reputation:' . $reputation->provider])
             );
         }
 
@@ -336,7 +341,7 @@ final class Shield
                 'ip_reputation_flag',
                 "Abuse confidence score {$score} from {$reputation->provider}",
                 SecurityMiddleware::SEVERITY_LOW,
-                $reputation->toArray(),
+                $this->incidentContext($reputation->toArray(), $server, $ip),
                 $userId
             );
         }
@@ -347,10 +352,17 @@ final class Shield
     /**
      * @param list<array<string, mixed>> $threats
      * @param array<string, mixed> $requestData
+     * @param array<string, mixed> $server
      * @return array{blocked: bool, status: int, reason: string, detail: string, score: int, findings: list<string>}|null
      */
-    private function judgeThreats(array $threats, string $ip, string $mode, ?int $userId, array $requestData): ?array
-    {
+    private function judgeThreats(
+        array $threats,
+        string $ip,
+        string $mode,
+        ?int $userId,
+        array $requestData,
+        array $server
+    ): ?array {
         if ($threats === []) {
             return null;
         }
@@ -378,11 +390,11 @@ final class Shield
 
         $blockThreshold = $this->config->nonNegativeInt('block_threshold', 50);
         $challengeThreshold = $this->config->nonNegativeInt('challenge_threshold', 30);
-        $context = [
+        $context = $this->incidentContext([
             'threats' => $this->sanitizeThreats($threats),
             'payload' => PayloadRedactor::redact($requestData),
             'score' => $score,
-        ];
+        ], $server, $ip);
 
         if ($score >= $blockThreshold) {
             if ($mode !== 'monitor' || $this->canJournal($ip)) {
@@ -403,12 +415,12 @@ final class Shield
             }
 
             if ($mode === 'challenge') {
-                return self::deny(403, 'challenge_required', 'Additional verification is required.', $score, $findings);
+                return self::deny(403, 'challenge_required', 'Additional verification is required.', $score, $this->publicFindings($findings));
             }
 
             $this->middleware->blockIp($ip, "Threat detected (score: {$score})", $severity);
 
-            return self::deny(403, 'threat_detected', 'The request matches a security rule.', $score, $findings);
+            return self::deny(403, 'threat_detected', 'The request matches a security rule.', $score, $this->publicFindings($findings));
         }
 
         if ($mode === 'challenge' && $score >= $challengeThreshold) {
@@ -423,7 +435,7 @@ final class Shield
                 );
             }
 
-            return self::deny(403, 'challenge_required', 'Additional verification is required.', $score, $findings);
+            return self::deny(403, 'challenge_required', 'Additional verification is required.', $score, $this->publicFindings($findings));
         }
 
         // Suspicious but below the threshold: journal once per address per
@@ -470,7 +482,7 @@ final class Shield
                         'suspicious_ua',
                         $description,
                         SecurityMiddleware::SEVERITY_MEDIUM,
-                        ['ua' => mb_substr($userAgent, 0, 120)],
+                        $this->incidentContext(['ua' => mb_substr($userAgent, 0, 120)], $server, $ip),
                         $userId
                     );
                 }
@@ -481,7 +493,7 @@ final class Shield
 
                 $this->middleware->blockIp($ip, 'Suspicious User-Agent', SecurityMiddleware::SEVERITY_MEDIUM);
 
-                return self::deny(403, 'suspicious_user_agent', 'The client signature is not allowed.', 0, ['suspicious_header']);
+                return self::deny(403, 'suspicious_user_agent', 'The client signature is not allowed.', 0, $this->publicFindings(['suspicious_header']));
             }
         }
 
@@ -507,7 +519,7 @@ final class Shield
             return null;
         }
 
-        return $this->judgeThreats($this->scanData($scanValues), $ip, $mode, $userId, $scanValues);
+        return $this->judgeThreats($this->scanData($scanValues), $ip, $mode, $userId, $scanValues, $server);
     }
 
     /**
@@ -584,34 +596,48 @@ final class Shield
             return [];
         }
 
+        $inputLength = strlen($value);
+        $budget = $inputLength * 4;
+        $usedBytes = $inputLength;
         /** @var list<string> $candidates */
         $candidates = [$value];
+        /** @var array<string, true> $seen */
+        $seen = [$value => true];
         /** @var list<string> $queue */
         $queue = [$value];
+        $head = 0;
         $steps = 0;
 
-        while ($queue !== [] && $steps < 24) {
-            $current = array_shift($queue);
+        while ($head < count($queue) && $steps < 24) {
+            $current = $queue[$head++];
             $steps++;
 
-            if (!is_string($current)) {
-                continue;
-            }
-
+            $withoutNul = str_replace("\0", '', $current);
             $variants = [
                 urldecode($current),
                 stripslashes($current),
                 html_entity_decode($current, ENT_QUOTES | ENT_HTML5, 'UTF-8'),
-                str_replace("\0", '', $current),
             ];
 
+            if ($withoutNul !== $current) {
+                $variants[] = $withoutNul;
+            }
+
             foreach ($variants as $variant) {
-                if ($variant === '' || in_array($variant, $candidates, true)) {
+                if ($variant === '' || $variant === $current || isset($seen[$variant])) {
                     continue;
                 }
 
+                $variantBytes = strlen($variant);
+
+                if ($usedBytes + $variantBytes > $budget) {
+                    continue;
+                }
+
+                $seen[$variant] = true;
                 $candidates[] = $variant;
                 $queue[] = $variant;
+                $usedBytes += $variantBytes;
             }
         }
 
@@ -640,25 +666,25 @@ final class Shield
 
     /**
      * @param array<string, mixed> $data
+     * @param array<string, mixed> $server
      * @return array<string, mixed>
      */
-    private function appendRawBody(array $data, ?string $rawBody): array
+    private function appendRawBody(array $data, ?string $rawBody, array $server): array
     {
         if (!$this->config->bool('scan_raw_body', true)) {
             return $data;
         }
 
+        $maxBytes = max(1, $this->config->nonNegativeInt('max_body_scan_bytes', 65536));
         $body = $rawBody;
 
-        if ($body === null && PHP_SAPI !== 'cli') {
+        if ($body === null && PHP_SAPI !== 'cli' && $this->shouldReadRequestBody($server, $maxBytes)) {
             $body = $this->readRequestBody();
         }
 
         if (!is_string($body) || $body === '') {
             return $data;
         }
-
-        $maxBytes = max(1, $this->config->nonNegativeInt('max_body_scan_bytes', 65536));
 
         if (strlen($body) > $maxBytes) {
             $body = substr($body, 0, $maxBytes);
@@ -677,6 +703,43 @@ final class Shield
         }
 
         return $data;
+    }
+
+    /**
+     * A declared Content-Length above the scan limit lets us skip reading the
+     * stream altogether; the tail beyond the limit is not scanned by design.
+     *
+     * @param array<string, mixed> $server
+     */
+    private function shouldReadRequestBody(array $server, int $maxBytes): bool
+    {
+        $declared = $server['CONTENT_LENGTH'] ?? $server['HTTP_CONTENT_LENGTH'] ?? null;
+
+        if (is_int($declared)) {
+            $declared = (string) $declared;
+        }
+
+        if (!is_string($declared) || trim($declared) === '') {
+            return true;
+        }
+
+        $declared = trim($declared);
+
+        if (preg_match('/^\d+$/', $declared) !== 1) {
+            return true;
+        }
+
+        $digits = ltrim($declared, '0');
+
+        if ($digits === '') {
+            return true;
+        }
+
+        if (strlen($digits) > 18) {
+            return false;
+        }
+
+        return (int) $digits <= $maxBytes;
     }
 
     private function readRequestBody(): ?string
@@ -702,6 +765,28 @@ final class Shield
     }
 
     /**
+     * Keep the resolved address (used as the incident's IP column) together
+     * with the raw transport peer, so a forwarded-header mismatch stays visible.
+     *
+     * @param array<string, mixed> $context
+     * @param array<string, mixed> $server
+     * @return array<string, mixed>
+     */
+    private function incidentContext(array $context, array $server, string $ip): array
+    {
+        $remoteAddr = $server['REMOTE_ADDR'] ?? '';
+
+        if (is_int($remoteAddr)) {
+            $remoteAddr = (string) $remoteAddr;
+        }
+
+        $context['client_ip'] = $ip;
+        $context['remote_addr'] = is_string($remoteAddr) ? $remoteAddr : '';
+
+        return $context;
+    }
+
+    /**
      * @param list<array<string, mixed>> $threats
      * @return list<array<string, mixed>>
      */
@@ -721,5 +806,21 @@ final class Shield
     private function score(string $path, int $default): int
     {
         return max(0, min(100, $this->config->nestedInt($path, $default)));
+    }
+
+    /**
+     * Rule names are for the incident journal. Callers get a generic reason
+     * unless expose_findings is explicitly enabled.
+     *
+     * @param list<string> $findings
+     * @return list<string>
+     */
+    private function publicFindings(array $findings): array
+    {
+        if ($findings === [] || $this->config->bool('expose_findings', false)) {
+            return $findings;
+        }
+
+        return [self::GENERIC_FINDING];
     }
 }

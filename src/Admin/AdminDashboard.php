@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace Deynekin\PhpShield\Admin;
 
+use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\RateLimiting\RateLimiterInterface;
+use Deynekin\PhpShield\RateLimiting\StrictRateLimiterInterface;
+use Deynekin\PhpShield\Storage\AdminLoginStoreInterface;
 use Deynekin\PhpShield\Storage\BlockStoreInterface;
+use Deynekin\PhpShield\Storage\TotpReplayStoreInterface;
 use Deynekin\PhpShield\Support\Config;
 use Deynekin\PhpShield\Support\PayloadRedactor;
 use Deynekin\PhpShield\Support\Totp;
@@ -50,6 +54,7 @@ final class AdminDashboard
         private readonly ?string $clientIp = null
     ) {
         $this->config = Config::fromArray($config);
+        $this->validateTotpConfiguration();
 
         if ($session instanceof SessionInterface) {
             $this->session = $session;
@@ -102,15 +107,26 @@ final class AdminDashboard
             return false;
         }
 
-        if ($this->isLockedOut()) {
+        $lockoutState = $this->lockoutState();
+
+        if ($lockoutState === 'state_unavailable') {
+            $this->lastAuthError = 'auth_state_unavailable';
+            $this->auditLoginFailure($username, 'auth_state_unavailable');
+
+            return false;
+        }
+
+        if ($lockoutState === 'locked') {
             $this->lastAuthError = 'locked';
 
             return false;
         }
 
         if (!$this->consumeLoginAttempt()) {
-            $this->lastAuthError = 'rate_limited';
-            $this->auditLoginFailure($username, 'rate_limited');
+            if ($this->lastAuthError === '') {
+                $this->lastAuthError = 'rate_limited';
+            }
+            $this->auditLoginFailure($username, $this->lastAuthError);
 
             return false;
         }
@@ -128,14 +144,28 @@ final class AdminDashboard
         $userMatches = hash_equals($expectedUser, $username);
         $passwordMatches = password_verify($password, $expectedHash);
         $totpSecret = $this->totpSecret();
-        $totpMatches = $totpSecret === '' || (is_string($totpCode) && Totp::verify($totpSecret, $totpCode));
 
-        if (!$userMatches || !$passwordMatches || !$totpMatches) {
-            $this->registerFailure();
-            $this->lastAuthError = 'invalid_credentials';
-            $this->auditLoginFailure($username, 'invalid_credentials');
+        if (!$userMatches || !$passwordMatches) {
+            return $this->rejectInvalidCredentials($username);
+        }
 
-            return false;
+        if ($totpSecret !== '') {
+            $counter = is_string($totpCode) ? Totp::verifyWithCounter($totpSecret, $totpCode) : null;
+
+            if ($counter === null || !$this->claimTotpCounter($totpSecret, $counter)) {
+                return $this->rejectInvalidCredentials($username);
+            }
+        }
+
+        if ($this->blockStore instanceof AdminLoginStoreInterface) {
+            try {
+                $this->blockStore->clearAdminLoginFailures($this->adminLoginKey());
+            } catch (Throwable $exception) {
+                error_log('PHP-Shield AdminDashboard: could not clear the persistent login failure counter: ' . $exception->getMessage());
+                $this->lastAuthError = 'auth_state_unavailable';
+
+                return false;
+            }
         }
 
         $this->session->regenerate(true);
@@ -210,6 +240,14 @@ final class AdminDashboard
      */
     public function getLockoutRemaining(): int
     {
+        $sessionRemaining = $this->sessionLockoutRemaining();
+        $serverRemaining = $this->serverLockoutRemaining();
+
+        return max($sessionRemaining, $serverRemaining ?? 0);
+    }
+
+    private function sessionLockoutRemaining(): int
+    {
         $lockedUntil = $this->session->get(self::SESSION_LOCKED);
 
         if (!is_int($lockedUntil)) {
@@ -217,6 +255,21 @@ final class AdminDashboard
         }
 
         return max(0, $lockedUntil - time());
+    }
+
+    private function serverLockoutRemaining(): ?int
+    {
+        if (!$this->blockStore instanceof AdminLoginStoreInterface) {
+            return 0;
+        }
+
+        try {
+            return max(0, $this->blockStore->adminLoginLockoutRemaining($this->adminLoginKey()));
+        } catch (Throwable $exception) {
+            error_log('PHP-Shield AdminDashboard: persistent login guard unavailable: ' . $exception->getMessage());
+
+            return null;
+        }
     }
 
     /**
@@ -325,6 +378,25 @@ final class AdminDashboard
         return trim($this->config->nestedString('admin.totp_secret', ''));
     }
 
+    private function validateTotpConfiguration(): void
+    {
+        $raw = $this->config->raw('admin.totp_secret');
+
+        if ($raw === null || $raw === '') {
+            return;
+        }
+
+        if (!is_string($raw)) {
+            throw new ConfigurationException("Configuration key 'admin.totp_secret' must be a string.");
+        }
+
+        $secret = trim($raw);
+
+        if ($secret !== '') {
+            Totp::assertValidSecret($secret);
+        }
+    }
+
     private function consumeLoginAttempt(): bool
     {
         if (!$this->rateLimiter instanceof RateLimiterInterface) {
@@ -333,26 +405,35 @@ final class AdminDashboard
 
         $limit = max(1, $this->config->nestedInt('admin.login_limit', self::DEFAULT_LOGIN_LIMIT));
         $window = max(1, $this->config->nestedInt('admin.login_window', self::DEFAULT_LOGIN_WINDOW));
-        $ip = is_string($this->clientIp) && $this->clientIp !== '' ? $this->clientIp : 'unknown';
+        $key = 'admin_login:' . $this->clientKey();
 
-        return $this->rateLimiter->allow('admin_login:' . $ip, $limit, $window);
+        try {
+            if ($this->rateLimiter instanceof StrictRateLimiterInterface) {
+                return $this->rateLimiter->allowStrict($key, $limit, $window);
+            }
+
+            return $this->rateLimiter->allow($key, $limit, $window);
+        } catch (Throwable $exception) {
+            error_log('PHP-Shield AdminDashboard: admin login rate limiter failed; denying login: ' . $exception->getMessage());
+            $this->lastAuthError = 'rate_limiter_unavailable';
+
+            return false;
+        }
     }
 
-    private function isLockedOut(): bool
+    private function lockoutState(): string
     {
-        $lockedUntil = $this->session->get(self::SESSION_LOCKED);
-
-        if (!is_int($lockedUntil)) {
-            return false;
+        if ($this->sessionLockoutRemaining() > 0) {
+            return 'locked';
         }
 
-        if ($lockedUntil <= time()) {
-            $this->session->remove(self::SESSION_LOCKED);
+        $serverRemaining = $this->serverLockoutRemaining();
 
-            return false;
+        if ($serverRemaining === null) {
+            return 'state_unavailable';
         }
 
-        return true;
+        return $serverRemaining > 0 ? 'locked' : '';
     }
 
     private function registerFailure(): void
@@ -363,11 +444,68 @@ final class AdminDashboard
         if ($count >= self::MAX_FAILURES) {
             $this->session->set(self::SESSION_LOCKED, time() + self::LOCKOUT_SECONDS);
             $this->session->remove(self::SESSION_FAILURES);
-
-            return;
+        } else {
+            $this->session->set(self::SESSION_FAILURES, $count);
         }
 
-        $this->session->set(self::SESSION_FAILURES, $count);
+        if ($this->blockStore instanceof AdminLoginStoreInterface) {
+            $key = $this->adminLoginKey();
+
+            try {
+                $serverFailures = $this->blockStore->recordAdminLoginFailure($key, self::LOCKOUT_SECONDS);
+
+                if ($serverFailures >= self::MAX_FAILURES) {
+                    $this->blockStore->lockAdminLogin($key, self::LOCKOUT_SECONDS);
+                    $this->session->set(self::SESSION_LOCKED, time() + self::LOCKOUT_SECONDS);
+                    $this->session->remove(self::SESSION_FAILURES);
+                }
+            } catch (Throwable $exception) {
+                error_log('PHP-Shield AdminDashboard: could not persist the login failure counter: ' . $exception->getMessage());
+            }
+        }
+    }
+
+    private function rejectInvalidCredentials(string $username): bool
+    {
+        $this->registerFailure();
+        $this->lastAuthError = 'invalid_credentials';
+        $this->auditLoginFailure($username, 'invalid_credentials');
+
+        return false;
+    }
+
+    private function claimTotpCounter(string $secret, int $counter): bool
+    {
+        if ($this->blockStore instanceof TotpReplayStoreInterface) {
+            try {
+                return $this->blockStore->claimTotpCounter($secret, $counter);
+            } catch (Throwable $exception) {
+                error_log('PHP-Shield AdminDashboard: TOTP replay store unavailable; denying login: ' . $exception->getMessage());
+
+                return false;
+            }
+        }
+
+        $sessionKey = 'php_shield_admin_totp_used_' . hash('sha256', $secret);
+        $lastUsed = $this->session->get($sessionKey);
+
+        if (is_int($lastUsed) && $counter <= $lastUsed) {
+            return false;
+        }
+
+        $this->session->set($sessionKey, $counter);
+
+        return true;
+    }
+
+    private function clientKey(): string
+    {
+        return is_string($this->clientIp) && $this->clientIp !== '' ? $this->clientIp : 'unknown';
+    }
+
+    private function adminLoginKey(): string
+    {
+        return 'admin_login:' . $this->clientKey();
     }
 
     private function auditLoginFailure(string $username, string $reason): void

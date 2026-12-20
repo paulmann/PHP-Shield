@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Deynekin\PhpShield\Support;
 
+use Deynekin\PhpShield\Exception\ConfigurationException;
+
 /**
  * RFC 6238 TOTP (SHA-1, 30-second period, 6 digits) for optional admin 2FA.
  */
@@ -15,30 +17,47 @@ final class Totp
 
     public static function verify(string $secret, string $code, int $window = 1, ?int $now = null): bool
     {
+        return self::verifyWithCounter($secret, $code, $window, $now) !== null;
+    }
+
+    /**
+     * Verify a code and return the matched TOTP time-step, or null.
+     *
+     * The highest matching step in the tolerance window is returned; callers
+     * persist it and reject codes with a counter <= the stored value.
+     */
+    public static function verifyWithCounter(string $secret, string $code, int $window = 1, ?int $now = null): ?int
+    {
         $key = self::base32Decode($secret);
 
         if ($key === null || $key === '') {
-            return false;
+            return null;
         }
 
         $normalized = preg_replace('/\s+/', '', $code) ?? '';
 
         if (preg_match('/^\d{' . self::DIGITS . '}$/', $normalized) !== 1) {
-            return false;
+            return null;
         }
 
         $timestamp = $now ?? time();
         $counter = intdiv($timestamp, self::PERIOD);
 
-        for ($offset = -$window; $offset <= $window; $offset++) {
-            $expected = self::hotp($key, $counter + $offset);
+        for ($offset = max(0, $window); $offset >= -$window; $offset--) {
+            $candidate = $counter + $offset;
+
+            if ($candidate < 0) {
+                continue;
+            }
+
+            $expected = self::hotp($key, $candidate);
 
             if (hash_equals($expected, $normalized)) {
-                return true;
+                return $candidate;
             }
         }
 
-        return false;
+        return null;
     }
 
     public static function code(string $secret, ?int $now = null): ?string
@@ -50,6 +69,26 @@ final class Totp
         }
 
         return self::hotp($key, intdiv($now ?? time(), self::PERIOD));
+    }
+
+    /**
+     * A configured TOTP secret must be valid base32 and decode to at least
+     * 16 bytes (128 bits), the minimum recommended by RFC 4226 §4.6.
+     */
+    public static function isValidSecret(string $secret): bool
+    {
+        $key = self::base32Decode($secret);
+
+        return $key !== null && strlen($key) >= 16;
+    }
+
+    public static function assertValidSecret(string $secret): void
+    {
+        if (!self::isValidSecret($secret)) {
+            throw new ConfigurationException(
+                "Configuration key 'admin.totp_secret' must be valid base32 that decodes to at least 16 bytes."
+            );
+        }
     }
 
     private static function hotp(string $key, int $counter): string
@@ -70,7 +109,13 @@ final class Totp
 
     private static function base32Decode(string $secret): ?string
     {
-        $clean = strtoupper(preg_replace('/[\s=]+/', '', $secret) ?? '');
+        $normalized = strtoupper(preg_replace('/\s+/', '', $secret) ?? '');
+
+        if ($normalized === '' || preg_match('/^[A-Z2-7]+=*$/', $normalized) !== 1) {
+            return null;
+        }
+
+        $clean = rtrim($normalized, '=');
 
         if ($clean === '') {
             return null;

@@ -5,6 +5,31 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-20
+
+### Changed
+
+- The `composer phpstan` script now passes `--memory-limit=1G`, so the level-max analysis also completes on standard 128 MB PHP CLI configurations.
+
+### Fixed
+
+#### Security fixes — external audit V-01…V-14
+
+- **V-01** — forwarded-header incidents now record the resolved client IP together with the raw transport `REMOTE_ADDR` (`context.remote_addr`); malformed X-Forwarded-For hops stop the right-to-left walk instead of being skipped.
+- **V-02** — admin login failures and lockout now live server-side in `php_shield_admin_login_attempts` (survives session loss); admin login rate limiting is fail-closed when the limiter backend errors and answers 503 while logging the outage. The session lockout remains as defense in depth.
+- **V-03** — TOTP time-steps are single-use. The highest accepted counter is claimed atomically in `php_shield_totp_counters` (session fallback for custom block stores); replayed codes are rejected even in a fresh session, while the next counter is accepted.
+- **V-04** — `X-Real-IP` is used only as a fallback when `X-Forwarded-For` is absent; regression tests pin non-proxy and present-XFF cases, and the documentation requires edge proxies to overwrite `X-Real-IP`.
+- **V-05** — `PHP_SHIELD_CONFIG` is resolved through `realpath()` and must stay inside the project (or inside the operator-set `PHP_SHIELD_CONFIG_DIR`); rejected overrides fail loudly instead of loading an arbitrary PHP file.
+- **V-06** — a non-empty `admin.totp_secret` is validated at construction: it must be proper base32 and decode to at least 16 bytes (RFC 4226), otherwise `ConfigurationException` is thrown instead of silently denying every login.
+- **V-07** — candidate decoding now has a total-bytes budget of four times the input alongside the 24-step cap; identical/NUL-only variants are not re-enqueued, bounding CPU work on pathological multi-encoded payloads.
+- **V-08** — decision `findings` no longer expose matched rule names by default: callers receive `security_policy_violation`, while the detailed names stay in the incident journal. Set the new `expose_findings` option to `true` to restore the old response shape.
+- **V-09** — the `CASE WHEN … THEN` SQL pattern uses a tempered possessive bounded gap, removing the backtracking path on long unterminated input; a long-tail regression test pins it.
+- **V-10** — a declared `Content-Length` greater than `max_body_scan_bytes` skips the `php://input` read entirely; unknown or within-limit lengths keep the existing bounded scan.
+- **V-11** — `IpResolver::normalize()` canonicalizes addresses via `inet_ntop(inet_pton())` and maps IPv4-mapped IPv6 (`::ffff:1.2.3.4`) to plain IPv4 (`1.2.3.4`), so both forms share one block/incident key. Migration note for existing rows is in `migrations/schema.sql`.
+- **V-12** — the MySQL rate limiter now uses weighted two-bucket sliding windows (one row per key/window bucket) and Redis updates the window hash and TTL atomically in one Lua script, removing the boundary burst and the `INCR`/`EXPIRE` race. Both keep their fail-open `allow()` and fail-closed `allowStrict()` paths.
+- **V-13** — the reputation worker now requires explicit non-empty `DB_HOST`, `DB_USER`, `DB_PASS` and `DB_NAME`; the `root`/empty-password/host/database fallbacks are gone and missing variables exit with code 2 before connecting.
+- **V-14** — `trusted_ips` is validated at construction: invalid entries, bare `0.0.0.0`/`::` and catch-all `/0` ranges now raise `ConfigurationException` instead of silently bypassing every check.
+
 ## [2.2.0] - 2026-12-20
 
 ### Added
@@ -136,7 +161,8 @@ The rebranded release: the project formerly shipped as *SecurityMiddleware* is n
 
 - Initial modular release: detection rules, score-based blocking, modes, safe IP resolution, admin dashboard, payload redaction.
 
-[Unreleased]: https://github.com/paulmann/PHP-Shield/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/paulmann/PHP-Shield/compare/v2.2.1...HEAD
+[2.2.1]: https://github.com/paulmann/PHP-Shield/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/paulmann/PHP-Shield/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/paulmann/PHP-Shield/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/paulmann/PHP-Shield/releases/tag/v2.0.0

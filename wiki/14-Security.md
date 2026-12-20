@@ -4,11 +4,14 @@
 
 - Trusted addresses are never blocked and never counted.
 - A single detection never produces a permanent ban.
-- Infrastructure failures (database, Redis, reputation API) never block a visitor; they are logged.
+- Infrastructure failures (database, Redis, reputation API) never block a visitor on the request
+  path; they are logged. Admin login is the deliberate fail-closed exception: an unavailable login
+  limiter or persistent lockout store denies login (HTTP 503) and is logged.
 - Secrets are never written to logs or rendered by the dashboard; incident context is redacted and
   admin actions are journaled as `admin_*` records.
-- Admin login is throttled by IP and session, CSRF tokens rotate after state changes, and optional
-  TOTP 2FA is enforced when configured.
+- Admin login is throttled by IP and a server-side failure counter (plus the session lockout as
+  defense in depth), CSRF tokens rotate after state changes, and optional TOTP 2FA is enforced when
+  configured; accepted TOTP time-steps are single-use.
 
 These are the invariants to test a change against. `ShieldTest`, `SecurityMiddlewareTest` and
 `AdminDashboardTest` encode them.
@@ -74,6 +77,28 @@ verification table and the live measurements, is
 
 All fifteen are closed and covered by regression tests.
 
+## The 2.2.1 external audit in one table
+
+| ID | Severity | Finding | Status |
+|---|---|---|---|
+| V-01 | High | Malformed forwarded hops were skipped; incidents lacked the raw peer address | Fixed: strict right-to-left walk with `REMOTE_ADDR` fallback; incident context has `client_ip` and `remote_addr` |
+| V-02 | High | Admin brute-force lockout lived in the attacker's session; limiter failed open | Fixed: persistent `php_shield_admin_login_attempts` lockout; fail-closed strict limiter on admin login (503 + log); session lockout kept |
+| V-03 | High | Replayed TOTP codes were accepted during the tolerance window | Fixed: atomic per-secret highest-step claim in `php_shield_totp_counters` (session fallback); same code rejected, next step accepted |
+| V-04 | Medium | `X-Real-IP` precedence was not pinned / proxy overwrite rules unclear | Fixed: use only when XFF is absent; tests and docs pin non-proxy/present-XFF cases; overwrite `X-Real-IP` |
+| V-05 | Medium | `PHP_SHIELD_CONFIG` could load any PHP file | Fixed: `ConfigPath` requires `realpath()` inside project root or `PHP_SHIELD_CONFIG_DIR`; invalid override rejected/logged |
+| V-06 | Medium | Invalid TOTP secret failed silently | Fixed: `ConfigurationException` unless valid base32 decoding to ≥16 bytes |
+| V-07 | Medium | Decoding candidates could grow without a byte budget | Fixed: four-times-input total-byte budget + 24-step cap, no duplicate/NUL-only branch |
+| V-08 | Low | Caller-facing `findings` exposed rule names | Fixed: generic `security_policy_violation` by default; `expose_findings = true` restores names; journal keeps details |
+| V-09 | Low | Backtracking `CASE WHEN … THEN` SQL regex | Fixed: tempered possessive gap, no backtracking; long-tail and matching tests |
+| V-10 | Low | Oversized request bodies were read before truncation | Fixed: declared `Content-Length` above the scan limit skips `php://input` |
+| V-11 | Low | IPv4-mapped IPv6 had a different storage key | Fixed: canonical `inet_ntop(inet_pton())`; `::ffff:1.2.3.4` → `1.2.3.4`; migration note in `migrations/schema.sql` |
+| V-12 | Low | Fixed windows allowed boundary bursts; Redis increment/expire not atomic | Fixed: weighted sliding windows, per-window MySQL buckets and atomic Redis Lua hash update |
+| V-13 | Low | Reputation worker fell back to root/empty-password defaults | Fixed: explicit non-empty `DB_HOST`, `DB_USER`, `DB_PASS`, `DB_NAME`; missing variables exit 2 |
+| V-14 | Info | `trusted_ips` accepted unspecified and `/0` entries | Fixed: eager validation, `ConfigurationException` for invalid/unspecified/catch-all |
+
+All fourteen are closed with regression tests; the full table and verification commands are in
+[docs/security-review.md](https://github.com/paulmann/PHP-Shield/blob/main/docs/security-review.md).
+
 ## Residual risks — read these before deploying
 
 1. **Signature detection is not a WAF.** Obfuscated but syntactically legal payloads still pass;
@@ -86,13 +111,18 @@ All fifteen are closed and covered by regression tests.
 4. **AbuseIPDB.ru is verified by contract, not live.** The host did not answer on 2026-11-07; the
    parser, the URL, the `Key:` header and the 401/422/429 handling are covered by fixtures. Re-run
    `tools/live-abuseipdb.php <ip> --provider=ru` once the service is reachable.
-5. **Redis failure returns "allowed".** Documented; to change it, implement `RateLimiterInterface`.
-6. **`DatabaseRateLimiter` uses a fixed window** with a follow-up read; it is atomic for the increment
-   but not a sliding window. Use Redis where precision matters.
+5. **Redis failure returns "allowed" for visitor traffic.** Documented; the admin login path uses
+   the strict capability and fails closed instead.
+6. **Both rate limiters use a weighted two-bucket approximation** with a follow-up read, not an
+   exact per-request timestamp log. It removes the full boundary doubling; use Redis for atomic
+   multi-worker precision.
 7. **`scan_raw_body` reads `php://input` only in web SAPIs** (or when the caller passes the body as the
    fifth `inspect()` argument); `max_body_scan_bytes` truncates long bodies.
 8. **TOTP 2FA and the IP allowlist are optional.** The dashboard warns while `admin.allowed_ips` is
    empty and enforces TOTP only when `admin.totp_secret` is configured; set both in production.
+9. **Admin authentication is fail-closed.** If the rate limiter, admin lockout store or TOTP replay
+   store is unreachable, login is denied and logged. Keep the schema migrated and monitor the 503
+   path; visitor traffic keeps the ADR-006 fail-open contract.
 
 ## Hardening a deployment
 

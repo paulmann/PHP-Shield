@@ -10,7 +10,7 @@ type: software
 license: MIT
 repository-code: "https://github.com/paulmann/PHP-Shield"
 url: "https://github.com/paulmann/PHP-Shield"
-version: "2.2.0"
+version: "2.2.1"
 date-released: "2026-12-20"
 keywords:
   - php

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Deynekin\PhpShield\Middleware;
 
+use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\Ip\CidrMatcher;
 use Deynekin\PhpShield\Storage\BlockStoreInterface;
 use Deynekin\PhpShield\Storage\FailedAttemptStoreInterface;
@@ -67,7 +68,41 @@ class SecurityMiddleware
         array $config = []
     ) {
         $this->config = Config::fromArray($config);
-        $this->trustedIps = $this->config->stringList('trusted_ips');
+        $this->trustedIps = $this->validateTrustedIps($this->config->stringList('trusted_ips'));
+    }
+
+    /**
+     * @param list<string> $ranges
+     * @return list<string>
+     */
+    private function validateTrustedIps(array $ranges): array
+    {
+        foreach ($ranges as $range) {
+            if (!CidrMatcher::isValidRange($range)) {
+                throw new ConfigurationException(
+                    "Configuration key 'trusted_ips' contains an invalid address or CIDR range: '{$range}'."
+                );
+            }
+
+            if (CidrMatcher::isWildcardRange($range) || $this->isUnspecifiedAddress($range)) {
+                throw new ConfigurationException(
+                    "Configuration key 'trusted_ips' must not contain the catch-all or unspecified address '{$range}'."
+                );
+            }
+        }
+
+        return $ranges;
+    }
+
+    private function isUnspecifiedAddress(string $range): bool
+    {
+        if (str_contains($range, '/')) {
+            return false;
+        }
+
+        $packed = @inet_pton(trim($range));
+
+        return $packed !== false && $packed === str_repeat("\0", strlen($packed));
     }
 
     /**
