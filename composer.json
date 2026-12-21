@@ -26,7 +26,7 @@
         "ext-redis": "Required for RedisRateLimiter (recommended for production)"
     },
     "require-dev": {
-        "phpunit/phpunit": "^10.5",
+        "phpunit/phpunit": "^10.5 || ^13.0",
         "phpstan/phpstan": "^2.2",
         "friendsofphp/php-cs-fixer": "^3.64"
     },
