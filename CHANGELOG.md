@@ -5,6 +5,46 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follo
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-26
+
+### Added
+
+- **Localized wiki:** the sixteen wiki pages and the home page are translated into Russian, German, Spanish, Chinese and Hindi, with a language switcher on every page and matching entries in `wiki/wiki.json`.
+- **Production trust configuration:** `config/production.php` reads `PHP_SHIELD_TRUSTED_IPS` for addresses that bypass all checks; `trusted_ips` stays empty by default so visitors behind a local reverse proxy are not all seen as `127.0.0.1`.
+- **Typed configuration helpers:** `Support\Config::fromFile()` loads configuration files with an array-return check, and `Config::nestedFloat()` accepts fractional values for `ip_reputation.timeout` and `rule_feed.timeout`.
+- **Static analysis baseline:** `sonar-project.properties` configures SonarQube for source, tools, examples and integration code; typed class constants and `#[\Override]` annotations are used across the codebase.
+
+### Changed
+
+- **Stricter configuration validation:** unknown `ip_reputation.mode`, non-positive or non-finite `severity_block_multipliers`, invalid `redis.port`/`redis.database`/`redis.password`, invalid rule `enabled` values and `enabled_rules: null` raise `ConfigurationException` instead of silently falling back; integer strings that overflow are rejected.
+- **Detection rules:** pattern tables are scored and the highest-scoring match wins; new patterns cover SSRF through decimal, hex, `xip.io` and IPv4-mapped addresses, webshell includes and direct superglobal invocations, generic XXE `SYSTEM` declarations and extra traversal, backup and probe paths; command injection ignores `!=` and prose backticks; invalid PCRE is logged and ignored.
+- **Rate limiting:** `limit <= 0` denies every request; sliding-window arithmetic is exact, long database keys are hashed with SHA-256, and the Redis Lua script checks the limit and increments only when allowed.
+- **Reputation pipeline:** addresses with no provider opinion are cached for up to an hour so they are not queued repeatedly; IP addresses are canonicalised before cache and queue operations; the worker drains batches until `per_run` is reached, honours `Retry-After` and takes an exclusive lock to prevent overlapping runs.
+- **CLI and examples:** tools validate arguments and reject unknown options, `rules-feed.php` refuses to run outside the CLI, `reputation-worker.php` exits with 0 when there is nothing to do and applies `--limit` to one run; examples load configuration through `Config::fromFile()`, read credentials from the environment and fail cleanly on startup errors.
+- **Reference adapter:** `integration/abuseipdb-ru` defaults temporary blocks to 3600 seconds, lists only active blocks, truncates oversized incident context as valid JSON, maps the legacy `SEVERITY_INFO` alias to `low` and rolls its integration test back in a transaction.
+- **Output and password helpers:** `SecurityHeaders::build()` validates values and merges overrides case-insensitively, and `send()` is a no-op after headers were sent; `PayloadRedactor` caps keys at 100 characters, preserves list shape when truncating and marks unsupported value types; `PasswordPolicy` counts Unicode character classes and finds usernames in UTF-8 input.
+
+### Fixed
+
+- **Monitor mode contract:** failed-attempt escalation in `monitor` mode journals the event without creating a block; an exceeded rate limit in `monitor` mode continues checking the remaining limits; and a suspicious User-Agent no longer skips the extra-header scan.
+- **Admin lockout and TOTP races:** `lockAdminLogin()` creates the counter row when it is missing, `claimTotpCounter()` claims the counter in one atomic upsert, and statement failures in the MySQL stores are reported instead of silently ignored.
+- **GeoIP resolver:** CSV input accepts a UTF-8 BOM and IPv4-mapped CIDR ranges, overlapping ranges with conflicting countries fail loudly at construction, and resolver exceptions fail open on the request path.
+- **Crawler verification:** Googlebot is confirmed only from `googlebot.com` and `google.com`, and transient DNS failures are not cached as spoofed crawlers.
+- **WebAuthn verification:** truncated authenticator data and malformed RSA public exponents are rejected, and verification fails closed when OpenSSL is unavailable.
+- **Admin dashboard and sessions:** configuration load errors answer 500 without leaking details, responses send `Cache-Control: no-store`, form controls have labels, block IPs are canonicalised, invalid durations fall back to 3600 seconds, and `SameSite=None` requires a secure cookie.
+- **Storage and maintenance:** `MysqlBlockStore::cleanup()` and `DatabaseRateLimiter::prune()` return 0 on statement failure, admin block audit records store the effective duration, `tools/db-selftest.php` uses prepared statements for its fixture updates, and temporary blocks with a non-positive duration stay temporary.
+- **Malware scanner:** every match per rule is reported (up to 20 per rule), an include-based backdoor signature is added, unreadable directories are skipped instead of aborting the scan, and command-line options are validated.
+- **PHP 8.5.14 verification:** the test suite (301 tests, 851 assertions), PHPStan level max and the coding-standard check pass on PHP 8.5.14.
+
+### Security
+
+- **Request body scan bypass closed:** a declared `Content-Length` above `max_body_scan_bytes` no longer skips reading the body; the scan reads and inspects at most the configured limit.
+- **IP parsing consistency:** IPv4-mapped IPv6 addresses are canonicalised in CIDR matching, trusted proxies, IP range lists, GeoIP lookups, reputation keys and the admin allowlist; bracketed IPv6 with ports is parsed correctly, and mapped ranges shorter than `/96` are rejected.
+- **Outbound HTTP hardening:** `CurlTransport` accepts HTTPS only, caps response bodies at 5 MB while streaming, anchors header-name validation and wraps SSRF resolver failures; the SSRF blocklist adds NAT64, 6to4, Teredo and IPv4-compatible ranges.
+- **Provider response validation:** AbuseIPDB responses whose `ipAddress` does not match the requested address are discarded; HIBP range bodies are validated before caching; response header names are matched case-insensitively and `Retry-After` is at least one second.
+- **Rule feed validation:** signed feed patterns reject empty or malformed delimiters and nested quantifiers, cache writes are size-checked, and the in-process cache is invalidated after refresh.
+- **Hardcoded test key removed:** the WebAuthn round-trip test generates a fresh P-256 key at runtime instead of embedding a private key block.
+
 ## [3.0.1] - 2026-12-21
 
 ### Fixed
@@ -207,7 +247,8 @@ The rebranded release: the project formerly shipped as *SecurityMiddleware* is n
 
 - Initial modular release: detection rules, score-based blocking, modes, safe IP resolution, admin dashboard, payload redaction.
 
-[Unreleased]: https://github.com/paulmann/PHP-Shield/compare/v3.0.1...HEAD
+[Unreleased]: https://github.com/paulmann/PHP-Shield/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/paulmann/PHP-Shield/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/paulmann/PHP-Shield/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/paulmann/PHP-Shield/compare/v2.2.1...v3.0.0
 [2.2.1]: https://github.com/paulmann/PHP-Shield/compare/v2.2.0...v2.2.1

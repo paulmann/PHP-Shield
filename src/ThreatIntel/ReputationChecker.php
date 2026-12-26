@@ -28,11 +28,13 @@ use Throwable;
  */
 final class ReputationChecker
 {
-    private const CACHE_PREFIX = 'reputation:';
+    private const string CACHE_PREFIX = 'reputation:';
 
-    private const BREAKER_PREFIX = 'breaker:';
+    private const string BREAKER_PREFIX = 'breaker:';
 
-    private const RATE_LIMIT_PREFIX = 'ratelimit:';
+    private const string RATE_LIMIT_PREFIX = 'ratelimit:';
+
+    private const string NO_OPINION_PREFIX = 'reputation:none:';
 
     /**
      * @param list<ReputationProviderInterface> $providers
@@ -81,20 +83,26 @@ final class ReputationChecker
             return null;
         }
 
+        $canonicalIp = self::canonicalIp($ip);
+
         try {
-            $cached = $this->cachedAnswer($ip);
+            $cached = $this->cachedAnswer($canonicalIp);
 
             if ($cached instanceof IpReputation) {
                 return $cached;
             }
 
+            if ($this->hasNoOpinion($canonicalIp)) {
+                return null;
+            }
+
             if ($this->async) {
-                $this->queue?->push($ip);
+                $this->queue?->push($canonicalIp);
 
                 return null;
             }
 
-            return $this->fetch($ip);
+            return $this->fetch($canonicalIp);
         } catch (Throwable $exception) {
             error_log('PHP-Shield ReputationChecker lookup failed: ' . $exception->getMessage());
 
@@ -131,24 +139,35 @@ final class ReputationChecker
             return null;
         }
 
-        $cached = $this->cachedAnswer($ip);
+        $canonicalIp = self::canonicalIp($ip);
+        $cached = $this->cachedAnswer($canonicalIp);
 
         if ($cached instanceof IpReputation) {
             return $cached;
         }
 
+        if ($this->hasNoOpinion($canonicalIp)) {
+            return null;
+        }
+
         $now = time();
         $failure = null;
         $coolingDown = false;
+        $attempted = false;
+        $cooldownUntil = 0;
 
         foreach ($this->providers as $provider) {
             $name = $provider->name();
+            $blockedUntil = max($this->breakerOpenUntil($name), $this->rateLimitedUntil($name));
 
-            if ($this->breakerOpenUntil($name) > $now || $this->rateLimitedUntil($name) > $now) {
+            if ($blockedUntil > $now) {
                 $coolingDown = true;
+                $cooldownUntil = max($cooldownUntil, $blockedUntil);
 
                 continue;
             }
+
+            $attempted = true;
 
             try {
                 $reputation = $provider->lookup($ip);
@@ -160,7 +179,9 @@ final class ReputationChecker
             } catch (Throwable $exception) {
                 // A provider must never break the caller; keep it for a retry.
                 error_log('PHP-Shield reputation provider "' . $name . '": ' . $exception->getMessage());
-                $failure ??= ThreatIntelException::unavailable($name, $exception->getMessage());
+                $unavailable = ThreatIntelException::unavailable($name, $exception->getMessage());
+                $this->registerFailure($name, $unavailable, $now);
+                $failure ??= $unavailable;
 
                 continue;
             }
@@ -171,7 +192,7 @@ final class ReputationChecker
                 continue;
             }
 
-            $this->cache($name, $reputation);
+            $this->cache($name, $reputation, $canonicalIp);
 
             return $reputation;
         }
@@ -180,8 +201,16 @@ final class ReputationChecker
             throw $failure;
         }
 
-        if ($coolingDown) {
-            throw ThreatIntelException::unavailable('reputation', 'every provider is cooling down after failures');
+        if ($coolingDown && !$attempted) {
+            throw ThreatIntelException::unavailable(
+                'reputation',
+                'every provider is cooling down after failures',
+                max(1, $cooldownUntil - $now)
+            );
+        }
+
+        if (!$coolingDown) {
+            $this->cacheNoOpinion($canonicalIp);
         }
 
         return null;
@@ -216,13 +245,72 @@ final class ReputationChecker
         return null;
     }
 
-    private function cache(string $provider, IpReputation $reputation): void
+    private function cache(string $provider, IpReputation $reputation, string $cacheIp): void
     {
         $this->cache->set(
-            self::CACHE_PREFIX . $provider . ':' . $reputation->ip,
+            self::CACHE_PREFIX . $provider . ':' . $cacheIp,
             $reputation->toArray(),
             max(1, $this->cacheTtl)
         );
+    }
+
+    private function hasNoOpinion(string $ip): bool
+    {
+        try {
+            return $this->cache->get(self::NO_OPINION_PREFIX . $ip) === true;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    private function cacheNoOpinion(string $ip): void
+    {
+        try {
+            $this->cache->set(
+                self::NO_OPINION_PREFIX . $ip,
+                true,
+                max(60, min($this->cacheTtl, 3600))
+            );
+        } catch (Throwable) {
+        }
+    }
+
+    private static function canonicalIp(string $ip): string
+    {
+        $packed = @inet_pton($ip);
+
+        if ($packed === false) {
+            return $ip;
+        }
+
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
+            $mapped = @inet_ntop(substr($packed, 12));
+
+            if ($mapped !== false) {
+                return $mapped;
+            }
+        }
+
+        $canonical = @inet_ntop($packed);
+
+        return $canonical !== false ? $canonical : $ip;
+    }
+
+    private static function cacheInt(mixed $value): int
+    {
+        if (is_int($value)) {
+            return max(0, $value);
+        }
+
+        if (is_float($value) && is_finite($value) && floor($value) === $value) {
+            return max(0, (int) $value);
+        }
+
+        if (is_string($value) && preg_match('/^\d+$/', $value) === 1) {
+            return (int) $value;
+        }
+
+        return 0;
     }
 
     private function registerFailure(string $provider, ThreatIntelException $exception, int $now): void
@@ -254,22 +342,16 @@ final class ReputationChecker
 
     private function failureCount(string $provider): int
     {
-        $value = $this->cache->get(self::BREAKER_PREFIX . $provider . ':failures');
-
-        return is_int($value) ? $value : 0;
+        return self::cacheInt($this->cache->get(self::BREAKER_PREFIX . $provider . ':failures'));
     }
 
     private function breakerOpenUntil(string $provider): int
     {
-        $value = $this->cache->get(self::BREAKER_PREFIX . $provider . ':open_until');
-
-        return is_int($value) ? $value : 0;
+        return self::cacheInt($this->cache->get(self::BREAKER_PREFIX . $provider . ':open_until'));
     }
 
     private function rateLimitedUntil(string $provider): int
     {
-        $value = $this->cache->get(self::RATE_LIMIT_PREFIX . $provider);
-
-        return is_int($value) ? $value : 0;
+        return self::cacheInt($this->cache->get(self::RATE_LIMIT_PREFIX . $provider));
     }
 }

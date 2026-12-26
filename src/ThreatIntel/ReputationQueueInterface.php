@@ -19,7 +19,8 @@ interface ReputationQueueInterface
     public function push(string $ip): void;
 
     /**
-     * Addresses that are due now, oldest first.
+     * Addresses that are due now, oldest first. This is a read-only peek;
+     * a worker must call complete() or fail() for each returned address.
      *
      * @return list<string>
      */
@@ -31,7 +32,7 @@ interface ReputationQueueInterface
     public function complete(string $ip): void;
 
     /**
-     * Keep the address for a later attempt.
+     * Keep the address for a later attempt and write the error to the queue.
      */
     public function fail(string $ip, string $error, int $retryAfterSeconds = 300): void;
 

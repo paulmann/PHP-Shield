@@ -1,4 +1,5 @@
 # Upgrading
+**English** · [Русский](12-Upgrading.ru.md) · [Deutsch](12-Upgrading.de.md) · [Español](12-Upgrading.es.md) · [中文](12-Upgrading.zh.md) · [हिन्दी](12-Upgrading.hi.md)
 
 ## Upgrading from 2.2.1 to 3.0.0
 

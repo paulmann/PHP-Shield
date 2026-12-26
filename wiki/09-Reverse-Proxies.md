@@ -1,4 +1,5 @@
 # Reverse proxies and client IP
+**English** · [Русский](09-Reverse-Proxies.ru.md) · [Deutsch](09-Reverse-Proxies.de.md) · [Español](09-Reverse-Proxies.es.md) · [中文](09-Reverse-Proxies.zh.md) · [हिन्दी](09-Reverse-Proxies.hi.md)
 
 Every decision — blocks, counters, rate limits, reputation — is keyed by the client address. Getting
 that address wrong does not merely produce bad statistics: it produces a bypass.

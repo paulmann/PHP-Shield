@@ -19,11 +19,11 @@ use Deynekin\PhpShield\Support\PayloadRedactor;
  */
 class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterface, MaintenanceStoreInterface, AdminLoginStoreInterface, TotpReplayStoreInterface
 {
-    private const SEVERITIES = ['low', 'medium', 'high', 'critical'];
+    private const array SEVERITIES = ['low', 'medium', 'high', 'critical'];
 
-    private const MAX_DESCRIPTION_LENGTH = 4000;
+    private const int MAX_DESCRIPTION_LENGTH = 4000;
 
-    private const MAX_INCIDENT_TYPE_LENGTH = 64;
+    private const int MAX_INCIDENT_TYPE_LENGTH = 64;
 
     public function __construct(
         private readonly \mysqli $db,
@@ -34,6 +34,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         }
     }
 
+    #[\Override]
     public function isBlocked(string $ip): bool
     {
         return $this->hasBlock(
@@ -44,6 +45,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         );
     }
 
+    #[\Override]
     public function isPermanentlyBlocked(string $ip): bool
     {
         return $this->hasBlock(
@@ -55,6 +57,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         );
     }
 
+    #[\Override]
     public function block(
         string $ip,
         string $reason,
@@ -111,6 +114,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         $stmt?->close();
     }
 
+    #[\Override]
     public function unblock(string $ip): void
     {
         $stmt = $this->statement('DELETE FROM php_shield_ip_blocks WHERE ip_address = ?', 's', [$ip]);
@@ -118,6 +122,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         $stmt?->close();
     }
 
+    #[\Override]
     public function getActiveBlocks(int $limit = 100): array
     {
         $limit = max(1, min(1000, $limit));
@@ -146,6 +151,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         return $rows;
     }
 
+    #[\Override]
     public function logIncident(
         string $ip,
         ?int $userId,
@@ -189,6 +195,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         $stmt?->close();
     }
 
+    #[\Override]
     public function countIncidents(string $ip, int $windowSeconds): int
     {
         $since = time() - max(1, $windowSeconds);
@@ -217,6 +224,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         }
     }
 
+    #[\Override]
     public function getRecentIncidents(int $limit = 50): array
     {
         $limit = max(1, min(500, $limit));
@@ -244,6 +252,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         return $rows;
     }
 
+    #[\Override]
     public function recordFailedAttempt(string $ip): int
     {
         $stmt = $this->statement(
@@ -259,6 +268,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         return $this->getFailedAttempts($ip);
     }
 
+    #[\Override]
     public function getFailedAttempts(string $ip): int
     {
         try {
@@ -284,6 +294,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         }
     }
 
+    #[\Override]
     public function clearFailedAttempts(string $ip): void
     {
         $stmt = $this->statement('DELETE FROM php_shield_failed_attempts WHERE ip_address = ?', 's', [$ip]);
@@ -291,6 +302,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         $stmt?->close();
     }
 
+    #[\Override]
     public function recordAdminLoginFailure(string $key, int $windowSeconds): int
     {
         $windowSeconds = max(1, $windowSeconds);
@@ -319,13 +331,20 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
             throw new \RuntimeException('Could not prepare the admin login failure statement.');
         }
 
-        $stmt->bind_param('sii', $key, $windowSeconds, $windowSeconds);
-        $stmt->execute();
+        $boundKey = $key;
+        $stmt->bind_param('sii', $boundKey, $windowSeconds, $windowSeconds);
+
+        if (!$stmt->execute()) {
+            $stmt->close();
+            throw new \RuntimeException('Could not record the admin login failure.');
+        }
+
         $stmt->close();
 
         return $this->getAdminLoginFailures($key);
     }
 
+    #[\Override]
     public function adminLoginLockoutRemaining(string $key): int
     {
         $stmt = $this->db->prepare(
@@ -340,7 +359,12 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         }
 
         $stmt->bind_param('s', $key);
-        $stmt->execute();
+
+        if (!$stmt->execute()) {
+            $stmt->close();
+            throw new \RuntimeException('Could not read the admin login lockout.');
+        }
+
         $result = $stmt->get_result();
         $row = $result instanceof \mysqli_result ? $result->fetch_assoc() : null;
         $stmt->close();
@@ -350,24 +374,34 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
             : 0;
     }
 
+    #[\Override]
     public function lockAdminLogin(string $key, int $lockoutSeconds): void
     {
+        $lockoutSeconds = max(1, $lockoutSeconds);
         $stmt = $this->db->prepare(
-            'UPDATE php_shield_admin_login_attempts
-             SET locked_until = DATE_ADD(NOW(), INTERVAL ? SECOND), updated_at = NOW()
-             WHERE attempt_key = ?'
+            'INSERT INTO php_shield_admin_login_attempts
+                (attempt_key, failures, last_failure_at, locked_until, updated_at)
+             VALUES (?, 0, NOW(), DATE_ADD(NOW(), INTERVAL ? SECOND), NOW())
+             ON DUPLICATE KEY UPDATE
+                locked_until = DATE_ADD(NOW(), INTERVAL ? SECOND),
+                updated_at = NOW()'
         );
 
         if ($stmt === false) {
             throw new \RuntimeException('Could not prepare the admin login lockout statement.');
         }
 
-        $lockoutSeconds = max(1, $lockoutSeconds);
-        $stmt->bind_param('is', $lockoutSeconds, $key);
-        $stmt->execute();
+        $stmt->bind_param('sii', $key, $lockoutSeconds, $lockoutSeconds);
+
+        if (!$stmt->execute()) {
+            $stmt->close();
+            throw new \RuntimeException('Could not lock the admin login.');
+        }
+
         $stmt->close();
     }
 
+    #[\Override]
     public function clearAdminLoginFailures(string $key): void
     {
         $stmt = $this->db->prepare('DELETE FROM php_shield_admin_login_attempts WHERE attempt_key = ?');
@@ -377,45 +411,46 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         }
 
         $stmt->bind_param('s', $key);
-        $stmt->execute();
+
+        if (!$stmt->execute()) {
+            $stmt->close();
+            throw new \RuntimeException('Could not clear the admin login failures.');
+        }
+
         $stmt->close();
     }
 
+    #[\Override]
     public function claimTotpCounter(string $secret, int $counter): bool
     {
         $hash = hash('sha256', $secret);
-        $insert = $this->db->prepare(
+        $stmt = $this->db->prepare(
             'INSERT INTO php_shield_totp_counters (secret_hash, last_used_counter, updated_at)
-             VALUES (?, 0, NOW())
-             ON DUPLICATE KEY UPDATE secret_hash = secret_hash'
+             VALUES (?, ?, NOW())
+             ON DUPLICATE KEY UPDATE
+                last_used_counter = IF(last_used_counter < VALUES(last_used_counter), VALUES(last_used_counter), last_used_counter),
+                updated_at = IF(last_used_counter < VALUES(last_used_counter), NOW(), updated_at)'
         );
 
-        if ($insert === false) {
-            throw new \RuntimeException('Could not prepare the TOTP counter insert.');
+        if ($stmt === false) {
+            throw new \RuntimeException('Could not prepare the TOTP counter statement.');
         }
 
-        $insert->bind_param('s', $hash);
-        $insert->execute();
-        $insert->close();
+        $boundCounter = max(0, $counter);
+        $stmt->bind_param('si', $hash, $boundCounter);
 
-        $update = $this->db->prepare(
-            'UPDATE php_shield_totp_counters
-             SET last_used_counter = ?, updated_at = NOW()
-             WHERE secret_hash = ? AND last_used_counter < ?'
-        );
-
-        if ($update === false) {
-            throw new \RuntimeException('Could not prepare the TOTP counter update.');
+        if (!$stmt->execute()) {
+            $stmt->close();
+            throw new \RuntimeException('Could not update the TOTP counter.');
         }
 
-        $update->bind_param('iss', $counter, $hash, $counter);
-        $update->execute();
-        $claimed = $update->affected_rows === 1;
-        $update->close();
+        $claimed = $stmt->affected_rows > 0;
+        $stmt->close();
 
         return $claimed;
     }
 
+    #[\Override]
     public function lastUsedTotpCounter(string $secret): ?int
     {
         $stmt = $this->db->prepare(
@@ -428,7 +463,12 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
 
         $hash = hash('sha256', $secret);
         $stmt->bind_param('s', $hash);
-        $stmt->execute();
+
+        if (!$stmt->execute()) {
+            $stmt->close();
+            throw new \RuntimeException('Could not read the TOTP counter.');
+        }
+
         $result = $stmt->get_result();
         $row = $result instanceof \mysqli_result ? $result->fetch_assoc() : null;
         $stmt->close();
@@ -438,6 +478,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
             : null;
     }
 
+    #[\Override]
     public function cleanup(int $retentionDays = 30): array
     {
         return [
@@ -460,6 +501,7 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         ];
     }
 
+    #[\Override]
     public function getStats(): array
     {
         $stats = [
@@ -564,8 +606,14 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
             }
 
             $stmt->bind_param('i', $days);
-            $stmt->execute();
-            $deleted = (int) $stmt->affected_rows;
+
+            if (!$stmt->execute()) {
+                $stmt->close();
+
+                return 0;
+            }
+
+            $deleted = max(0, (int) $stmt->affected_rows);
             $stmt->close();
 
             return $deleted;
@@ -712,7 +760,12 @@ class MysqlBlockStore implements BlockStoreInterface, FailedAttemptStoreInterfac
         }
 
         $stmt->bind_param('s', $key);
-        $stmt->execute();
+
+        if (!$stmt->execute()) {
+            $stmt->close();
+            throw new \RuntimeException('Could not read the admin login failures.');
+        }
+
         $result = $stmt->get_result();
         $row = $result instanceof \mysqli_result ? $result->fetch_assoc() : null;
         $stmt->close();

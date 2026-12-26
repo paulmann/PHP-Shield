@@ -18,6 +18,7 @@ final class MysqlReputationCache implements ReputationCacheInterface
         }
     }
 
+    #[\Override]
     public function get(string $key): mixed
     {
         try {
@@ -30,7 +31,13 @@ final class MysqlReputationCache implements ReputationCacheInterface
             }
 
             $stmt->bind_param('s', $key);
-            $stmt->execute();
+
+            if (!$stmt->execute()) {
+                $stmt->close();
+
+                return null;
+            }
+
             $result = $stmt->get_result();
             $row = $result instanceof \mysqli_result ? $result->fetch_assoc() : null;
             $stmt->close();
@@ -40,13 +47,14 @@ final class MysqlReputationCache implements ReputationCacheInterface
             }
 
             return json_decode($row['payload'], true);
-        } catch (\mysqli_sql_exception $exception) {
+        } catch (\Throwable $exception) {
             error_log('PHP-Shield MysqlReputationCache: ' . $exception->getMessage());
 
             return null;
         }
     }
 
+    #[\Override]
     public function set(string $key, mixed $value, int $ttlSeconds): void
     {
         $payload = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
@@ -71,9 +79,15 @@ final class MysqlReputationCache implements ReputationCacheInterface
 
             $ttl = max(1, $ttlSeconds);
             $stmt->bind_param('ssi', $key, $payload, $ttl);
-            $stmt->execute();
+
+            if (!$stmt->execute()) {
+                $stmt->close();
+
+                return;
+            }
+
             $stmt->close();
-        } catch (\mysqli_sql_exception $exception) {
+        } catch (\Throwable $exception) {
             error_log('PHP-Shield MysqlReputationCache: ' . $exception->getMessage());
         }
     }
@@ -90,7 +104,7 @@ final class MysqlReputationCache implements ReputationCacheInterface
                     KEY idx_expires (expires_at)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
             );
-        } catch (\mysqli_sql_exception $exception) {
+        } catch (\Throwable $exception) {
             error_log('PHP-Shield MysqlReputationCache: ' . $exception->getMessage());
         }
     }

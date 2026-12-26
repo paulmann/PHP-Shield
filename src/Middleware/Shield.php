@@ -157,7 +157,7 @@ final class Shield
 
         $mode = $this->config->mode();
 
-        $failedAttempts = $this->escalateFailedAttempts($ip, $userId, $server);
+        $failedAttempts = $this->escalateFailedAttempts($ip, $mode, $userId, $server);
 
         if ($failedAttempts !== null) {
             return $failedAttempts;
@@ -289,7 +289,7 @@ final class Shield
      * @param array<string, mixed> $server
      * @return array{blocked: bool, status: int, reason: string, detail: string, score: int, findings: list<string>}|null
      */
-    private function escalateFailedAttempts(string $ip, ?int $userId, array $server): ?array
+    private function escalateFailedAttempts(string $ip, string $mode, ?int $userId, array $server): ?array
     {
         $max = $this->middleware->maxFailedAttempts();
 
@@ -297,8 +297,24 @@ final class Shield
             return null;
         }
 
-        $this->middleware->blockIp($ip, "Too many failed attempts ({$max})", SecurityMiddleware::SEVERITY_HIGH);
         $this->middleware->clearFailedAttempts($ip);
+
+        if ($mode === 'monitor') {
+            if ($this->canJournal($ip)) {
+                $this->middleware->recordIncident(
+                    $ip,
+                    'too_many_failures',
+                    "Would block after {$max} failed attempts",
+                    SecurityMiddleware::SEVERITY_HIGH,
+                    $this->incidentContext([], $server, $ip),
+                    $userId
+                );
+            }
+
+            return null;
+        }
+
+        $this->middleware->blockIp($ip, "Too many failed attempts ({$max})", SecurityMiddleware::SEVERITY_HIGH);
         $this->middleware->recordIncident(
             $ip,
             'too_many_failures',
@@ -334,7 +350,7 @@ final class Shield
             }
 
             if ($mode === 'monitor') {
-                return null;
+                continue;
             }
 
             $this->middleware->blockIp(
@@ -445,13 +461,15 @@ final class Shield
         $findings = [];
 
         foreach ($threats as $threat) {
-            $threatScore = $threat['score'] ?? 0;
-            $score += is_int($threatScore) ? $threatScore : 0;
+            /** @var mixed $threatScore */
+            $threatScore = $threat['score'] ?? null;
 
-            $pattern = $threat['pattern'] ?? null;
+            if (is_int($threatScore)) {
+                $score += $threatScore;
+            }
 
-            if (is_string($pattern)) {
-                $findings[] = $pattern;
+            if (isset($threat['pattern']) && is_string($threat['pattern'])) {
+                $findings[] = $threat['pattern'];
             }
         }
 
@@ -534,21 +552,22 @@ final class Shield
      */
     private function inspectHeaders(array $server, string $ip, string $mode, ?int $userId): ?array
     {
-        $userAgent = $server['HTTP_USER_AGENT'] ?? '';
+        /** @var mixed $rawUserAgent */
+        $rawUserAgent = $server['HTTP_USER_AGENT'] ?? '';
 
-        if (is_string($userAgent) && $userAgent !== '') {
+        if (is_string($rawUserAgent) && $rawUserAgent !== '') {
             foreach ($this->rules as $rule) {
                 if ($rule->getCategory() !== 'headers' || !$rule->isEnabled()) {
                     continue;
                 }
 
-                $result = $rule->check($userAgent, 'User-Agent');
+                $result = $rule->check($rawUserAgent, 'User-Agent');
 
                 if (!$result['matched']) {
                     continue;
                 }
 
-                $description = is_string($result['description'] ?? null) ? $result['description'] : 'Suspicious User-Agent';
+                $description = $result['description'] ?? 'Suspicious User-Agent';
 
                 if ($this->canJournal($ip)) {
                     $this->middleware->recordIncident(
@@ -556,13 +575,13 @@ final class Shield
                         'suspicious_ua',
                         $description,
                         SecurityMiddleware::SEVERITY_MEDIUM,
-                        $this->incidentContext(['ua' => mb_substr($userAgent, 0, 120)], $server, $ip),
+                        $this->incidentContext(['ua' => mb_substr($rawUserAgent, 0, 120)], $server, $ip),
                         $userId
                     );
                 }
 
                 if ($mode === 'monitor') {
-                    return null;
+                    break;
                 }
 
                 if ($mode === 'challenge') {
@@ -583,14 +602,12 @@ final class Shield
                 continue;
             }
 
-            $value = $server[$serverKey] ?? null;
-
-            if (!is_string($value) || $value === '') {
+            if (!isset($server[$serverKey]) || !is_string($server[$serverKey]) || $server[$serverKey] === '') {
                 continue;
             }
 
             $label = self::HEADER_FIELD_LABELS[$serverKey] ?? $serverKey;
-            $scanValues[$label] = mb_substr($value, 0, 8192);
+            $scanValues[$label] = mb_substr($server[$serverKey], 0, 8192);
         }
 
         if ($scanValues === []) {
@@ -609,19 +626,27 @@ final class Shield
     {
         $threats = [];
 
-        foreach ($data as $key => $value) {
+        foreach (array_keys($data) as $key) {
+            /** @var mixed $value */
+            $value = $data[$key] ?? null;
             $fieldName = $prefix !== '' ? $prefix . '.' . (string) $key : (string) $key;
 
             // Parameters themselves can carry the payload, not only their values.
-            $threats = array_merge($threats, $this->scanValue((string) $key, $fieldName, $seen));
+            foreach ($this->scanValue((string) $key, $fieldName, $seen) as $threat) {
+                $threats[] = $threat;
+            }
 
             if (is_array($value)) {
-                $threats = array_merge($threats, $this->scan($value, $fieldName, $seen));
+                foreach ($this->scan($value, $fieldName, $seen) as $threat) {
+                    $threats[] = $threat;
+                }
 
                 continue;
             }
 
-            $threats = array_merge($threats, $this->scanValue($value, $fieldName, $seen));
+            foreach ($this->scanValue($value, $fieldName, $seen) as $threat) {
+                $threats[] = $threat;
+            }
         }
 
         return $threats;
@@ -733,10 +758,8 @@ final class Shield
             return $requestData;
         }
 
-        $uri = $server['REQUEST_URI'] ?? null;
-
-        if (is_string($uri) && $uri !== '') {
-            $requestData[self::REQUEST_URI_FIELD] = $uri;
+        if (isset($server['REQUEST_URI']) && is_string($server['REQUEST_URI']) && $server['REQUEST_URI'] !== '') {
+            $requestData[self::REQUEST_URI_FIELD] = $server['REQUEST_URI'];
         }
 
         return $requestData;
@@ -756,7 +779,7 @@ final class Shield
         $maxBytes = max(1, $this->config->nonNegativeInt('max_body_scan_bytes', 65536));
         $body = $rawBody;
 
-        if ($body === null && PHP_SAPI !== 'cli' && $this->shouldReadRequestBody($server, $maxBytes)) {
+        if ($body === null && PHP_SAPI !== 'cli') {
             $body = $this->readRequestBody();
         }
 
@@ -773,6 +796,7 @@ final class Shield
         $trimmed = ltrim($body);
 
         if ($trimmed !== '' && ($trimmed[0] === '{' || $trimmed[0] === '[')) {
+            /** @var mixed $decoded */
             $decoded = json_decode($trimmed, true, 32);
 
             if (is_array($decoded)) {
@@ -781,43 +805,6 @@ final class Shield
         }
 
         return $data;
-    }
-
-    /**
-     * A declared Content-Length above the scan limit lets us skip reading the
-     * stream altogether; the tail beyond the limit is not scanned by design.
-     *
-     * @param array<string, mixed> $server
-     */
-    private function shouldReadRequestBody(array $server, int $maxBytes): bool
-    {
-        $declared = $server['CONTENT_LENGTH'] ?? $server['HTTP_CONTENT_LENGTH'] ?? null;
-
-        if (is_int($declared)) {
-            $declared = (string) $declared;
-        }
-
-        if (!is_string($declared) || trim($declared) === '') {
-            return true;
-        }
-
-        $declared = trim($declared);
-
-        if (preg_match('/^\d+$/', $declared) !== 1) {
-            return true;
-        }
-
-        $digits = ltrim($declared, '0');
-
-        if ($digits === '') {
-            return true;
-        }
-
-        if (strlen($digits) > 18) {
-            return false;
-        }
-
-        return (int) $digits <= $maxBytes;
     }
 
     private function readRequestBody(): ?string
@@ -852,6 +839,7 @@ final class Shield
      */
     private function incidentContext(array $context, array $server, string $ip): array
     {
+        /** @var mixed $remoteAddr */
         $remoteAddr = $server['REMOTE_ADDR'] ?? '';
 
         if (is_int($remoteAddr)) {
@@ -870,15 +858,20 @@ final class Shield
      */
     private function sanitizeThreats(array $threats): array
     {
-        foreach ($threats as $index => $threat) {
+        $sanitized = [];
+
+        foreach ($threats as $threat) {
+            /** @var mixed $field */
             $field = $threat['field'] ?? null;
 
             if (is_string($field) && PayloadRedactor::isSensitiveKey($field) && isset($threat['snippet'])) {
-                $threats[$index]['snippet'] = '[REDACTED]';
+                $threat['snippet'] = '[REDACTED]';
             }
+
+            $sanitized[] = $threat;
         }
 
-        return $threats;
+        return $sanitized;
     }
 
     /**
@@ -893,7 +886,13 @@ final class Shield
             return null;
         }
 
-        $country = $this->geoIpResolver->country($ip);
+        try {
+            $country = $this->geoIpResolver->country($ip);
+        } catch (\Throwable $exception) {
+            error_log('PHP-Shield GeoIP resolver failed: ' . $exception->getMessage());
+
+            return null;
+        }
 
         if ($country === null) {
             return null;

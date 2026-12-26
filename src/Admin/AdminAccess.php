@@ -30,6 +30,11 @@ final class AdminAccess
     private readonly IpResolver $resolver;
 
     /**
+     * @var list<string>
+     */
+    private readonly array $allowedIpsList;
+
+    /**
      * @param array<string, mixed> $config
      */
     public function __construct(array $config = [], ?IpResolver $resolver = null)
@@ -40,7 +45,7 @@ final class AdminAccess
 
         // Validate the allowlist eagerly so a typo fails loudly instead of
         // producing a panel that silently denies every address.
-        $this->allowedIps();
+        $this->allowedIpsList = $this->parseAllowedIps();
     }
 
     private function validateTotpConfiguration(): void
@@ -66,6 +71,14 @@ final class AdminAccess
      * @return list<string>
      */
     public function allowedIps(): array
+    {
+        return $this->allowedIpsList;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function parseAllowedIps(): array
     {
         $value = $this->config->raw('admin.allowed_ips', []);
 
@@ -149,11 +162,24 @@ final class AdminAccess
 
     private static function isUnspecifiedAddress(string $range): bool
     {
+        $address = $range;
+        $prefix = null;
+
         if (str_contains($range, '/')) {
-            return false;
+            $parts = explode('/', $range, 2);
+
+            if (count($parts) !== 2) {
+                return true;
+            }
+
+            [$address, $prefix] = $parts;
+
+            if ($prefix === '' || preg_match('/^\d{1,3}$/', $prefix) !== 1) {
+                return true;
+            }
         }
 
-        $packed = @inet_pton(trim($range));
+        $packed = @inet_pton(trim($address));
 
         return $packed !== false && $packed === str_repeat("\0", strlen($packed));
     }

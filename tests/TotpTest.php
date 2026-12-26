@@ -9,7 +9,7 @@ use PHPUnit\Framework\TestCase;
 
 class TotpTest extends TestCase
 {
-    private const RFC_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+    private const string RFC_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 
     public function testRfc6238Vector(): void
     {

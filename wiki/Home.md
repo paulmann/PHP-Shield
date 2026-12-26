@@ -1,4 +1,5 @@
 # PHP Shield
+**English** · [Русский](Home.ru.md) · [Deutsch](Home.de.md) · [Español](Home.es.md) · [中文](Home.zh.md) · [हिन्दी](Home.hi.md)
 
 ![PHP Shield](https://raw.githubusercontent.com/paulmann/PHP-Shield/main/assets/social-preview.png)
 

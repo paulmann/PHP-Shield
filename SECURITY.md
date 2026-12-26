@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| 3.0.1+ | yes (PHP 8.5.14+) |
+| 3.1.0+ | yes (PHP 8.5.14+) |
 | 2.2.1 | security fixes until the next major; upgrade to 3.0.0 when PHP 8.5.14 is available |
 | 2.0 – 2.2.0 | upgrade recommended (security fixes in 2.2.1) |
 | 1.x | no (upgrade guide: `docs/wiki.md` → *Upgrading from SecurityMiddleware 1.x*) |

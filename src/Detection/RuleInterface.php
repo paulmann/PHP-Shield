@@ -11,7 +11,9 @@ interface RuleInterface
     public function getCategory(): string;
 
     /**
-     * @return array{matched: bool, pattern?: string, score?: int, description?: string}
+     * Rule names must be unique: Shield deduplicates feed rules by name.
+     *
+     * @return array{matched: bool, pattern?: string, score?: int, description?: string, field?: string, snippet?: string}
      */
     public function check(string $value, string $fieldName): array;
 

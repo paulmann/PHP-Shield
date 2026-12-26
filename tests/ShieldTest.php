@@ -22,10 +22,13 @@ use PHPUnit\Framework\TestCase;
 
 class ShieldTest extends TestCase
 {
+    /** @psalm-suppress PropertyNotSetInConstructor */
     private InMemoryBlockStore $store;
 
+    /** @psalm-suppress PropertyNotSetInConstructor */
     private FakeRateLimiter $limiter;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->store = new InMemoryBlockStore();
@@ -368,7 +371,8 @@ class ShieldTest extends TestCase
     public function testGeoIpBlockedCountryIsDeniedAndMonitorOnlyJournals(): void
     {
         $resolver = new class () implements CountryResolverInterface {
-            public function country(string $ip): ?string
+            #[\Override]
+            public function country(string $ip): string
             {
                 return $ip === '203.0.113.5' ? 'RU' : 'US';
             }
@@ -386,13 +390,17 @@ class ShieldTest extends TestCase
 
         $this->assertFalse($allowed['blocked']);
 
+        $this->store = new InMemoryBlockStore();
         $monitor = $this->shield([
             'mode' => 'monitor',
             'geoip' => ['enabled' => true, 'blocked_countries' => ['RU']],
         ], null, null, $resolver)->inspect([], ['REMOTE_ADDR' => '203.0.113.5']);
 
         $this->assertFalse($monitor['blocked']);
-        $this->assertSame('country_blocked', $this->store->incidents[0]['type'] ?? null);
+        $this->assertCount(1, $this->store->incidents);
+        $incident = $this->store->incidents[0] ?? null;
+        $this->assertIsArray($incident);
+        $this->assertSame('country_blocked', $incident['type']);
     }
 
     public function testSpoofedCrawlerIsBlockedWhenVerificationIsEnabled(): void
@@ -435,7 +443,8 @@ class ShieldTest extends TestCase
     public function testBlockedCountryIncidentsAreThrottledInBlockMode(): void
     {
         $resolver = new class () implements CountryResolverInterface {
-            public function country(string $ip): ?string
+            #[\Override]
+            public function country(string $ip): string
             {
                 return 'RU';
             }
@@ -507,10 +516,16 @@ class ShieldTest extends TestCase
     ): Shield {
         $config = $this->config($overrides);
 
+        /** @var mixed $trustedProxies */
+        $trustedProxies = $config['trusted_proxies'] ?? [];
+        $trustedProxies = is_array($trustedProxies)
+            ? array_values(array_filter($trustedProxies, 'is_string'))
+            : [];
+
         return new Shield(
             new SecurityMiddleware($this->store, $config),
             $this->limiter,
-            new IpResolver($config['trusted_proxies']),
+            new IpResolver($trustedProxies),
             $config,
             $reputation,
             $crawlerVerifier,
@@ -707,8 +722,10 @@ class ShieldTest extends TestCase
         );
 
         $context = $this->store->incidents[0]['context'];
-        $threats = $context['threats'] ?? [];
-        $first = $threats[0] ?? [];
+        $threats = $context['threats'] ?? null;
+        $this->assertIsArray($threats);
+        $first = $threats[0] ?? null;
+        $this->assertIsArray($first);
 
         $this->assertSame('[REDACTED]', $first['snippet'] ?? null);
     }
@@ -742,9 +759,19 @@ class ShieldTest extends TestCase
     private function firstThreatField(): string
     {
         $context = $this->store->incidents[0]['context'] ?? [];
-        $threats = is_array($context) && isset($context['threats']) && is_array($context['threats']) ? $context['threats'] : [];
-        $first = $threats[0] ?? [];
+        /** @var mixed $threatsRaw */
+        $threatsRaw = $context['threats'] ?? null;
+        $threats = is_array($threatsRaw) ? $threatsRaw : [];
+        /** @var mixed $first */
+        $first = $threats[0] ?? null;
 
-        return is_array($first) && isset($first['field']) && is_string($first['field']) ? $first['field'] : '';
+        if (!is_array($first)) {
+            return '';
+        }
+
+        /** @var mixed $field */
+        $field = $first['field'] ?? null;
+
+        return is_string($field) ? $field : '';
     }
 }

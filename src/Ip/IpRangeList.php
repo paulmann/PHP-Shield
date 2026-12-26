@@ -57,14 +57,19 @@ final class IpRangeList
 
     public function contains(string $ip): bool
     {
-        $ip = self::canonicalIp($ip);
+        $original = trim($ip);
+        $canonical = self::canonicalIp($original);
 
-        if ($ip === null) {
+        if ($canonical === null) {
             return false;
         }
 
         foreach ($this->ranges as $range) {
-            if (self::matches($ip, $range)) {
+            if (self::matches($canonical, $range)) {
+                return true;
+            }
+
+            if ($original !== $canonical && self::matches($original, $range)) {
                 return true;
             }
         }
@@ -151,7 +156,7 @@ final class IpRangeList
             return $ip === $canonicalRange;
         }
 
-        return CidrMatcher::ipInRange($ip, $range);
+        return CidrMatcher::ipInRange($ip, self::canonicalizeCidr($range));
     }
 
     private static function isValidIpv4Pattern(string $pattern): bool
@@ -225,6 +230,37 @@ final class IpRangeList
         }
 
         return true;
+    }
+
+    private static function canonicalizeCidr(string $range): string
+    {
+        if (!str_contains($range, '/')) {
+            return $range;
+        }
+
+        $parts = explode('/', $range, 2);
+
+        if (count($parts) !== 2) {
+            return $range;
+        }
+
+        $packed = @inet_pton(trim($parts[0]));
+
+        if ($packed === false) {
+            return $range;
+        }
+
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
+            $bits = (int) $parts[1];
+
+            if ($bits >= 96) {
+                $mapped = @inet_ntop(substr($packed, 12));
+
+                return ($mapped !== false ? $mapped : trim($parts[0])) . '/' . ($bits - 96);
+            }
+        }
+
+        return $range;
     }
 
     private static function canonicalIp(string $ip): ?string

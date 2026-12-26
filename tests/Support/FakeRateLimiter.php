@@ -19,6 +19,7 @@ final class FakeRateLimiter implements StrictRateLimiterInterface
     {
     }
 
+    #[\Override]
     public function allow(string $key, int $limit, int $windowSeconds): bool
     {
         $this->calls++;
@@ -30,11 +31,13 @@ final class FakeRateLimiter implements StrictRateLimiterInterface
         return $this->allow;
     }
 
+    #[\Override]
     public function allowStrict(string $key, int $limit, int $windowSeconds): bool
     {
         return $this->allow($key, $limit, $windowSeconds);
     }
 
+    #[\Override]
     public function getRemaining(string $key, int $limit, int $windowSeconds): int
     {
         return $this->allow ? $limit : 0;

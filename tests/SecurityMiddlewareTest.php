@@ -11,8 +11,10 @@ use PHPUnit\Framework\TestCase;
 
 class SecurityMiddlewareTest extends TestCase
 {
+    /** @psalm-suppress PropertyNotSetInConstructor */
     private InMemoryBlockStore $store;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->store = new InMemoryBlockStore();
@@ -23,10 +25,14 @@ class SecurityMiddlewareTest extends TestCase
         $this->middleware()->blockIp('203.0.113.5', 'Scanner', SecurityMiddleware::SEVERITY_HIGH);
 
         $block = $this->store->blocks['203.0.113.5'];
+        $expiresAt = $block['expiresAt'];
 
+        $this->assertIsInt($expiresAt);
         $this->assertSame('temporary', $block['type']);
         $this->assertSame('high', $block['severity']);
-        $this->assertSame(14400, $block['expiresAt'] - time());
+        $remaining = $expiresAt - time();
+        $this->assertGreaterThanOrEqual(14399, $remaining);
+        $this->assertLessThanOrEqual(14400, $remaining);
         $this->assertTrue($this->middleware()->isIpBlocked('203.0.113.5'));
     }
 
@@ -34,7 +40,11 @@ class SecurityMiddlewareTest extends TestCase
     {
         $this->middleware()->blockIp('203.0.113.5', 'Short', SecurityMiddleware::SEVERITY_CRITICAL, 60);
 
-        $this->assertSame(60, $this->store->blocks['203.0.113.5']['expiresAt'] - time());
+        $expiresAt = $this->store->blocks['203.0.113.5']['expiresAt'];
+        $this->assertIsInt($expiresAt);
+        $remaining = $expiresAt - time();
+        $this->assertGreaterThanOrEqual(59, $remaining);
+        $this->assertLessThanOrEqual(60, $remaining);
     }
 
     public function testPermanentBlockHasNoExpiry(): void
@@ -103,7 +113,8 @@ class SecurityMiddlewareTest extends TestCase
         $cleanup = $middleware->cleanup(30);
 
         $this->assertArrayHasKey('incidents', $cleanup);
-        $this->assertSame([], $this->store->incidents);
+        $this->assertSame(0, $cleanup['incidents']);
+        $this->assertCount(1, $this->store->incidents);
         $this->assertArrayHasKey('incidents_total', $middleware->stats());
     }
 
@@ -127,10 +138,12 @@ class SecurityMiddlewareTest extends TestCase
         );
 
         $context = $this->store->incidents[0]['context'];
+        $nested = $context['nested'] ?? null;
+        $this->assertIsArray($nested);
 
-        $this->assertSame('[REDACTED]', $context['password']);
-        $this->assertSame('[REDACTED]', $context['nested']['token']);
-        $this->assertSame('ok', $context['note']);
+        $this->assertSame('[REDACTED]', $context['password'] ?? null);
+        $this->assertSame('[REDACTED]', $nested['token'] ?? null);
+        $this->assertSame('ok', $context['note'] ?? null);
     }
 
     public function testZeroBlockDurationDoesNotCreateABlock(): void

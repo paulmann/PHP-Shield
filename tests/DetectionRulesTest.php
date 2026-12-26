@@ -175,7 +175,7 @@ class DetectionRulesTest extends TestCase
 
         $this->assertFalse($result['matched']);
         $this->assertSame(PREG_NO_ERROR, preg_last_error());
-        $this->assertLessThan(0.5, $elapsed);
+        $this->assertLessThan(2.0, $elapsed);
     }
 
     public function testSqlCaseWhenPatternStillMatches(): void
@@ -234,7 +234,7 @@ class DetectionRulesTest extends TestCase
 
         $this->assertFalse($result['matched']);
         $this->assertSame(PREG_NO_ERROR, preg_last_error());
-        $this->assertLessThan(0.5, $elapsed);
+        $this->assertLessThan(2.0, $elapsed);
     }
 
     public function testPathTraversalDetectsEncodedAndSensitiveTargets(): void

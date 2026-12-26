@@ -12,7 +12,7 @@ namespace Deynekin\PhpShield\ThreatIntel;
  */
 final class MysqlReputationQueue implements ReputationQueueInterface
 {
-    private const MAX_ERROR_LENGTH = 255;
+    private const int MAX_ERROR_LENGTH = 255;
 
     public function __construct(
         private readonly \mysqli $db,
@@ -24,6 +24,7 @@ final class MysqlReputationQueue implements ReputationQueueInterface
         }
     }
 
+    #[\Override]
     public function push(string $ip): void
     {
         if ($ip === '') {
@@ -46,13 +47,20 @@ final class MysqlReputationQueue implements ReputationQueueInterface
             }
 
             $stmt->bind_param('s', $ip);
-            $stmt->execute();
+
+            if (!$stmt->execute()) {
+                $stmt->close();
+
+                return;
+            }
+
             $stmt->close();
         } catch (\mysqli_sql_exception $exception) {
             error_log('PHP-Shield MysqlReputationQueue: ' . $exception->getMessage());
         }
     }
 
+    #[\Override]
     public function claim(int $limit): array
     {
         $limit = max(1, min(500, $limit));
@@ -87,6 +95,7 @@ final class MysqlReputationQueue implements ReputationQueueInterface
         return $ips;
     }
 
+    #[\Override]
     public function complete(string $ip): void
     {
         try {
@@ -97,16 +106,28 @@ final class MysqlReputationQueue implements ReputationQueueInterface
             }
 
             $stmt->bind_param('s', $ip);
-            $stmt->execute();
+
+            if (!$stmt->execute()) {
+                $stmt->close();
+
+                return;
+            }
+
             $stmt->close();
         } catch (\mysqli_sql_exception $exception) {
             error_log('PHP-Shield MysqlReputationQueue: ' . $exception->getMessage());
         }
     }
 
+    #[\Override]
     public function fail(string $ip, string $error, int $retryAfterSeconds = 300): void
     {
-        $message = mb_substr($error, 0, self::MAX_ERROR_LENGTH);
+        $safeError = $error;
+
+        if (!mb_check_encoding($error, 'UTF-8')) {
+            $safeError = mb_scrub($error, 'UTF-8');
+        }
+        $message = mb_substr($safeError, 0, self::MAX_ERROR_LENGTH);
 
         try {
             $stmt = $this->db->prepare(
@@ -123,13 +144,20 @@ final class MysqlReputationQueue implements ReputationQueueInterface
 
             $retryAfter = max(1, $retryAfterSeconds);
             $stmt->bind_param('sis', $message, $retryAfter, $ip);
-            $stmt->execute();
+
+            if (!$stmt->execute()) {
+                $stmt->close();
+
+                return;
+            }
+
             $stmt->close();
         } catch (\mysqli_sql_exception $exception) {
             error_log('PHP-Shield MysqlReputationQueue: ' . $exception->getMessage());
         }
     }
 
+    #[\Override]
     public function size(): int
     {
         try {

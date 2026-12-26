@@ -93,11 +93,13 @@ class ReputationCheckerTest extends TestCase
     public function testLookupFailsOpenWhenTheCacheThrows(): void
     {
         $cache = new class () implements ReputationCacheInterface {
+            #[\Override]
             public function get(string $key): mixed
             {
                 throw new \RuntimeException('cache backend down');
             }
 
+            #[\Override]
             public function set(string $key, mixed $value, int $ttlSeconds): void
             {
             }
@@ -167,6 +169,30 @@ class ReputationCheckerTest extends TestCase
         $this->assertSame(80, $checker->lookup('203.0.113.5')?->abuseConfidenceScore);
         $this->assertCount(1, $transport->requests);
         $this->assertSame(0, $queue->size());
+    }
+
+    public function testNoOpinionIsCachedSoTheAddressIsNotQueuedAgain(): void
+    {
+        $transport = (new FakeTransport())->respond(422, '{"errors":[]}');
+        $queue = new ArrayReputationQueue();
+        $checker = new ReputationChecker(
+            [AbuseIpDbProvider::com($transport, 'test-key')],
+            new ArrayReputationCache(),
+            86400,
+            5,
+            120,
+            $queue,
+            true
+        );
+
+        $this->assertNull($checker->lookup('203.0.113.5'));
+        $this->assertSame(1, $queue->size());
+        $this->assertNull($checker->fetchOrThrow('203.0.113.5'));
+        $queue->complete('203.0.113.5');
+        $this->assertSame(0, $queue->size());
+        $this->assertNull($checker->lookup('203.0.113.5'));
+        $this->assertSame(0, $queue->size(), 'a cached "no opinion" must not re-queue the address');
+        $this->assertCount(1, $transport->requests);
     }
 
     public function testManualConstructionIsSynchronousByDefault(): void

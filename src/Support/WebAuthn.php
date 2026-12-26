@@ -128,15 +128,19 @@ final class WebAuthn
             return null;
         }
 
+        if (strlen($authData) < 55) {
+            return null;
+        }
+
         $length = 37 + 16;
         $credentialIdLength = unpack('n', substr($authData, $length, 2));
+        $credentialIdSize = is_array($credentialIdLength) ? ($credentialIdLength[1] ?? null) : null;
 
-        if (!is_array($credentialIdLength) || !is_int($credentialIdLength[1] ?? null)) {
+        if (!is_int($credentialIdSize)) {
             return null;
         }
 
         $length += 2;
-        $credentialIdSize = $credentialIdLength[1];
 
         if ($credentialIdSize < 1 || $credentialIdSize > 1023 || strlen($authData) < $length + $credentialIdSize) {
             return null;
@@ -219,6 +223,10 @@ final class WebAuthn
             return null;
         }
 
+        if (!function_exists('openssl_verify')) {
+            return null;
+        }
+
         $signed = $authData . hash('sha256', $clientDataJson, true);
 
         return openssl_verify($signed, $signature, $pem, OPENSSL_ALGO_SHA256) === 1 ? $parsed['sign_count'] : null;
@@ -235,12 +243,13 @@ final class WebAuthn
 
         $flags = ord($authData[32]);
         $counter = unpack('N', substr($authData, 33, 4));
+        $signCount = is_array($counter) ? ($counter[1] ?? null) : null;
 
-        if (!is_array($counter) || !is_int($counter[1] ?? null)) {
+        if (!is_int($signCount)) {
             return null;
         }
 
-        return ['flags' => $flags, 'sign_count' => $counter[1]];
+        return ['flags' => $flags, 'sign_count' => $signCount];
     }
 
     private static function clientData(string $json, string $type, string $challenge, string $origin): ?string
@@ -251,15 +260,19 @@ final class WebAuthn
             return null;
         }
 
-        if (!is_string($data['challenge'] ?? null) || !hash_equals($challenge, $data['challenge'])) {
+        $challengeValue = $data['challenge'] ?? null;
+
+        if (!is_string($challengeValue) || !hash_equals($challenge, $challengeValue)) {
             return null;
         }
 
-        if (!is_string($data['origin'] ?? null)) {
+        $originValue = $data['origin'] ?? null;
+
+        if (!is_string($originValue)) {
             return null;
         }
 
-        if (strtolower(rtrim($data['origin'], '/')) !== strtolower(rtrim($origin, '/'))) {
+        if (strtolower(rtrim($originValue, '/')) !== strtolower(rtrim($origin, '/'))) {
             return null;
         }
 
@@ -275,7 +288,9 @@ final class WebAuthn
      */
     private static function coseToPem(array $key): ?string
     {
+        /** @var mixed $kty */
         $kty = $key[1] ?? null;
+        /** @var mixed $alg */
         $alg = $key[3] ?? null;
 
         if ($kty === 2 && $alg === -7 && ($key[-1] ?? null) === 1) {
@@ -286,21 +301,44 @@ final class WebAuthn
                 return null;
             }
 
-            return self::pem(hex2bin('3059301306072a8648ce3d020106082a8648ce3d030107034200') . "\x04" . $x . $y);
+            $prefix = hex2bin('3059301306072a8648ce3d020106082a8648ce3d030107034200');
+
+            if ($prefix === false) {
+                return null;
+            }
+
+            return self::pem($prefix . "\x04" . $x . $y);
         }
 
         if ($kty === 3 && $alg === -257) {
             $n = $key[-1] ?? null;
             $e = $key[-2] ?? null;
 
-            if (!is_string($n) || !is_string($e) || strlen($n) < 256 || $e === '') {
+            if (!is_string($n) || !is_string($e) || strlen($n) < 256) {
                 return null;
             }
 
-            $rsa = self::derSequence(self::derInteger($n) . self::derInteger($e));
-            $der = self::derSequence(
-                hex2bin('300d06092a864886f70d0101010500') . self::derBitString($rsa)
-            );
+            $exponent = ltrim($e, "\0");
+
+            if ($exponent === '' || strlen($exponent) > 8
+                || (ord($exponent[strlen($exponent) - 1]) & 1) === 0
+                || (strlen($exponent) === 1 && ord($exponent[0]) <= 1)
+            ) {
+                return null;
+            }
+
+            if ((ord($n[strlen($n) - 1]) & 1) === 0) {
+                return null;
+            }
+
+            $prefix = hex2bin('300d06092a864886f70d0101010500');
+
+            if ($prefix === false) {
+                return null;
+            }
+
+            $rsa = self::derSequence(self::derInteger($n) . self::derInteger($exponent));
+            $der = self::derSequence($prefix . self::derBitString($rsa));
 
             return self::pem($der);
         }
@@ -386,14 +424,18 @@ final class WebAuthn
                 return null;
             }
 
-            $length = unpack('n', substr($data, $offset, 2))[1] ?? null;
+            $unpacked = unpack('n', substr($data, $offset, 2));
+            /** @var mixed $length */
+            $length = is_array($unpacked) ? ($unpacked[1] ?? null) : null;
             $offset += 2;
         } elseif ($additional === 26) {
             if ($offset + 4 > strlen($data)) {
                 return null;
             }
 
-            $length = unpack('N', substr($data, $offset, 4))[1] ?? null;
+            $unpacked = unpack('N', substr($data, $offset, 4));
+            /** @var mixed $length */
+            $length = is_array($unpacked) ? ($unpacked[1] ?? null) : null;
             $offset += 4;
         } else {
             return null;
@@ -430,6 +472,7 @@ final class WebAuthn
                 return null;
             }
 
+            /** @var list<mixed> $items */
             $items = [];
 
             for ($index = 0; $index < $length; $index++) {
@@ -439,7 +482,7 @@ final class WebAuthn
                     return null;
                 }
 
-                $items[] = $item[0];
+                $items = array_merge($items, [$item[0]]);
                 $offset = $item[1];
             }
 
@@ -451,17 +494,25 @@ final class WebAuthn
                 return null;
             }
 
+            /** @var array<array-key, mixed> $map */
             $map = [];
 
             for ($index = 0; $index < $length; $index++) {
                 $key = self::cborDecodeItem($data, $offset, $depth + 1);
                 $value = $key === null ? null : self::cborDecodeItem($data, $key[1], $depth + 1);
 
-                if ($key === null || $value === null || (!is_int($key[0]) && !is_string($key[0]))) {
+                if ($key === null || $value === null) {
                     return null;
                 }
 
-                $map[$key[0]] = $value[0];
+                /** @var mixed $mapKey */
+                $mapKey = $key[0];
+
+                if (!is_int($mapKey) && !is_string($mapKey)) {
+                    return null;
+                }
+
+                $map = array_replace($map, [$mapKey => $value[0]]);
                 $offset = $value[1];
             }
 

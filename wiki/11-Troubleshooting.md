@@ -1,4 +1,5 @@
 # Troubleshooting
+**English** · [Русский](11-Troubleshooting.ru.md) · [Deutsch](11-Troubleshooting.de.md) · [Español](11-Troubleshooting.es.md) · [中文](11-Troubleshooting.zh.md) · [हिन्दी](11-Troubleshooting.hi.md)
 
 Start with the decision array. It names the layer that refused the request, so most rows below are read
 off `reason` and `findings`.

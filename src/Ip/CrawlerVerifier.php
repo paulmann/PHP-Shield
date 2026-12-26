@@ -19,7 +19,7 @@ final class CrawlerVerifier
     private const array CRAWLERS = [
         'googlebot' => [
             'label' => 'Google',
-            'domains' => ['googlebot.com', 'google.com', 'googleusercontent.com'],
+            'domains' => ['googlebot.com', 'google.com'],
             'pattern' => '/\bgooglebot(?:-[\w-]+)?\b/i',
         ],
         'bingbot' => [
@@ -52,15 +52,15 @@ final class CrawlerVerifier
             'domains' => ['facebook.com', 'tfbnw.net'],
             'pattern' => '/\bfacebookexternalhit\b/i',
         ],
-        'twitterbot' => [
-            'label' => 'Twitter',
-            'domains' => ['twitter.com', 'x.com'],
-            'pattern' => '/\btwitterbot\b/i',
-        ],
         'telegrambot' => [
             'label' => 'Telegram',
             'domains' => ['telegram.org'],
             'pattern' => '/\btelegrambot\b/i',
+        ],
+        'twitterbot' => [
+            'label' => 'Twitter',
+            'domains' => ['twitter.com', 'x.com'],
+            'pattern' => '/\btwitterbot\b/i',
         ],
     ];
 
@@ -109,7 +109,8 @@ final class CrawlerVerifier
 
         $cacheKey = 'crawler:' . $identity['name'] . ':' . $canonicalIp;
 
-        if ($this->cache instanceof ReputationCacheInterface) {
+        if ($this->cache !== null) {
+            /** @var mixed $cached */
             $cached = $this->cache->get($cacheKey);
 
             if (is_bool($cached)) {
@@ -119,7 +120,11 @@ final class CrawlerVerifier
 
         $result = $this->verifyDns($canonicalIp, $identity['domains']);
 
-        if ($this->cache instanceof ReputationCacheInterface) {
+        if ($result === null) {
+            return false;
+        }
+
+        if ($this->cache !== null) {
             $this->cache->set($cacheKey, $result, max(1, $this->cacheTtl));
         }
 
@@ -133,13 +138,14 @@ final class CrawlerVerifier
 
     /**
      * @param list<string> $domains
+     * @return bool|null null when DNS failed transiently and the answer must not be cached
      */
-    private function verifyDns(string $ip, array $domains): bool
+    private function verifyDns(string $ip, array $domains): ?bool
     {
         $host = $this->resolver->reverse($ip);
 
         if ($host === null || $host === '') {
-            return false;
+            return null;
         }
 
         $host = strtolower(rtrim($host, '.'));
@@ -148,7 +154,13 @@ final class CrawlerVerifier
             return false;
         }
 
-        foreach ($this->resolver->forward($host) as $forwardIp) {
+        $forward = $this->resolver->forward($host);
+
+        if ($forward === []) {
+            return null;
+        }
+
+        foreach ($forward as $forwardIp) {
             if (self::canonicalIp($forwardIp) === $ip) {
                 return true;
             }

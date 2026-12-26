@@ -29,6 +29,35 @@ final class Config
         return new self($values);
     }
 
+    /**
+     * Load a configuration file and return its string-keyed array.
+     *
+     * @return array<string, mixed>
+     */
+    public static function fromFile(string $file): array
+    {
+        /** @psalm-suppress UnresolvableInclude */
+        $values = require $file;
+
+        if (!is_array($values)) {
+            throw new ConfigurationException('Configuration file must return an array.');
+        }
+
+        $map = [];
+
+        foreach (array_keys($values) as $key) {
+            if (!is_string($key)) {
+                continue;
+            }
+
+            /** @var mixed $item */
+            $item = $values[$key] ?? null;
+            $map = array_merge($map, [$key => $item]);
+        }
+
+        return $map;
+    }
+
     /** @return array<string, mixed> */
     public function all(): array
     {
@@ -42,6 +71,7 @@ final class Config
 
     public function string(string $key, string $default = ''): string
     {
+        /** @var mixed $value */
         $value = $this->values[$key] ?? null;
 
         if ($value === null) {
@@ -61,6 +91,7 @@ final class Config
 
     public function int(string $key, int $default = 0): int
     {
+        /** @var mixed $value */
         $value = $this->values[$key] ?? null;
 
         if ($value === null) {
@@ -75,11 +106,35 @@ final class Config
             return (int) $value;
         }
 
-        if (is_string($value) && preg_match('/^\s*-?\d+\s*$/', $value) === 1) {
-            return (int) trim($value);
+        if (is_string($value)) {
+            $parsed = self::parseIntegerString($value);
+
+            if ($parsed !== null) {
+                return $parsed;
+            }
         }
 
         throw new ConfigurationException("Configuration key '{$key}' must be an integer.");
+    }
+
+    private static function parseIntegerString(string $value): ?int
+    {
+        $trimmed = trim($value);
+
+        if (preg_match('/^([+-]?)(\d+)$/', $trimmed, $matches) !== 1) {
+            return null;
+        }
+
+        $digits = ltrim($matches[2], '0');
+
+        if ($digits === '') {
+            return 0;
+        }
+
+        $signed = $matches[1] === '-' ? '-' . $digits : $digits;
+        $parsed = (int) $signed;
+
+        return (string) $parsed === $signed ? $parsed : null;
     }
 
     public function nonNegativeInt(string $key, int $default = 0): int
@@ -95,6 +150,7 @@ final class Config
 
     public function bool(string $key, bool $default = false): bool
     {
+        /** @var mixed $value */
         $value = $this->values[$key] ?? null;
 
         if ($value === null) {
@@ -125,6 +181,7 @@ final class Config
      */
     public function stringList(string $key, array $default = []): array
     {
+        /** @var mixed $value */
         $value = $this->values[$key] ?? null;
 
         if ($value === null) {
@@ -154,6 +211,7 @@ final class Config
      */
     public function map(string $key, array $default = []): array
     {
+        /** @var mixed $value */
         $value = $this->values[$key] ?? null;
 
         if ($value === null) {
@@ -166,8 +224,10 @@ final class Config
 
         $map = [];
 
-        foreach ($value as $mapKey => $item) {
-            $map[(string) $mapKey] = $item;
+        foreach (array_keys($value) as $mapKey) {
+            /** @var mixed $item */
+            $item = $value[$mapKey] ?? null;
+            $map = array_replace($map, [(string) $mapKey => $item]);
         }
 
         return $map;
@@ -178,6 +238,7 @@ final class Config
      */
     public function mapOfMaps(string $key): array
     {
+        /** @var mixed $value */
         $value = $this->values[$key] ?? null;
 
         if ($value === null) {
@@ -190,15 +251,20 @@ final class Config
 
         $map = [];
 
-        foreach ($value as $mapKey => $item) {
+        foreach (array_keys($value) as $mapKey) {
+            /** @var mixed $item */
+            $item = $value[$mapKey] ?? null;
+
             if (!is_array($item)) {
                 throw new ConfigurationException("Configuration key '{$key}' must contain only arrays.");
             }
 
             $entry = [];
 
-            foreach ($item as $entryKey => $entryValue) {
-                $entry[(string) $entryKey] = $entryValue;
+            foreach (array_keys($item) as $entryKey) {
+                /** @var mixed $entryValue */
+                $entryValue = $item[$entryKey] ?? null;
+                $entry = array_replace($entry, [(string) $entryKey => $entryValue]);
             }
 
             $map[(string) $mapKey] = $entry;
@@ -219,14 +285,16 @@ final class Config
                 return $default;
             }
 
+            /** @var mixed $current */
             $current = $current[$segment];
         }
 
-        return $current;
+        return $current ?? $default;
     }
 
     public function nestedString(string $path, string $default = ''): string
     {
+        /** @var mixed $value */
         $value = $this->raw($path);
 
         if ($value === null) {
@@ -246,6 +314,7 @@ final class Config
 
     public function nestedInt(string $path, int $default = 0): int
     {
+        /** @var mixed $value */
         $value = $this->raw($path);
 
         if ($value === null) {
@@ -260,15 +329,40 @@ final class Config
             return (int) $value;
         }
 
-        if (is_string($value) && preg_match('/^\s*-?\d+\s*$/', $value) === 1) {
-            return (int) trim($value);
+        if (is_string($value)) {
+            $parsed = self::parseIntegerString($value);
+
+            if ($parsed !== null) {
+                return $parsed;
+            }
         }
 
         throw new ConfigurationException("Configuration key '{$path}' must be an integer.");
     }
 
+    public function nestedFloat(string $path, float $default = 0.0): float
+    {
+        /** @var mixed $value */
+        $value = $this->raw($path);
+
+        if ($value === null) {
+            return $default;
+        }
+
+        if (is_float($value) || is_int($value)) {
+            return (float) $value;
+        }
+
+        if (is_string($value) && preg_match('/^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*$/', $value) === 1) {
+            return (float) trim($value);
+        }
+
+        throw new ConfigurationException("Configuration key '{$path}' must be a number.");
+    }
+
     public function nestedBool(string $path, bool $default = false): bool
     {
+        /** @var mixed $value */
         $value = $this->raw($path);
 
         if ($value === null) {
@@ -318,12 +412,11 @@ final class Config
      */
     public function rateLimits(): array
     {
-        $configured = $this->mapOfMaps('rate_limits');
-
-        if ($configured === []) {
+        if (!$this->has('rate_limits') || ($this->values['rate_limits'] ?? null) === null) {
             return ['minute' => ['limit' => 60, 'window' => 60]];
         }
 
+        $configured = $this->mapOfMaps('rate_limits');
         $limits = [];
 
         foreach ($configured as $name => $entry) {
@@ -341,14 +434,23 @@ final class Config
      */
     private function positiveInt(string $name, array $entry, string $field): int
     {
+        /** @var mixed $value */
         $value = $entry[$field] ?? null;
 
         if (is_int($value) && $value > 0) {
             return $value;
         }
 
-        if (is_string($value) && preg_match('/^\s*\d+\s*$/', $value) === 1 && (int) $value > 0) {
+        if (is_float($value) && $value === (float) (int) $value && $value > 0) {
             return (int) $value;
+        }
+
+        if (is_string($value)) {
+            $parsed = self::parseIntegerString($value);
+
+            if ($parsed !== null && $parsed > 0) {
+                return $parsed;
+            }
         }
 
         throw new ConfigurationException(

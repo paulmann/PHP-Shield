@@ -10,11 +10,18 @@
 
 declare(strict_types=1);
 
-$site = 'C:/AutoClaw/AbuseIPDB.ru/src';
-$database = $argv[1] ?? '';
+$site = getenv('ABUSEIPDB_RU_SRC');
+$site = is_string($site) && $site !== '' ? $site : 'C:/AutoClaw/AbuseIPDB.ru/src';
+$arguments = $_SERVER['argv'] ?? [];
+$database = is_string($arguments[1] ?? null) ? $arguments[1] : '';
 
 if ($database === '' || !is_file($database)) {
     fwrite(STDERR, "usage: php site-integration-test.php <sqlite-copy>\n");
+    exit(2);
+}
+
+if (!is_file($site . '/bootstrap/autoload.php')) {
+    fwrite(STDERR, "Site source not found at {$site}; set ABUSEIPDB_RU_SRC to its src directory.\n");
     exit(2);
 }
 
@@ -47,6 +54,9 @@ function check(string $label, mixed $actual, mixed $expected): void
     printf("%s %s (got %s, expected %s)\n", $ok ? 'PASS' : 'FAIL', $label, var_export($actual, true), var_export($expected, true));
 }
 
+$pdo->beginTransaction();
+
+try {
 // Clean up any residue from an earlier run.
 $db->execute('DELETE FROM security_incidents WHERE ip = ?', [$ip]);
 $db->execute('DELETE FROM security_ip_blocks WHERE ip = ?', [$ip]);
@@ -87,11 +97,18 @@ check('stats expose breakdown', is_array($stats['by_type'] ?? null), true);
 // Trusted address is never blocked ------------------------------------------
 $middleware->blockIp('127.0.0.1', 'must be ignored');
 check('trusted address stays unblocked', $middleware->isIpBlocked('127.0.0.1'), false);
+$trustedRow = $db->fetch('SELECT id FROM security_ip_blocks WHERE ip = ? LIMIT 1', ['127.0.0.1']);
+check('trusted address was not persisted', $trustedRow, null);
 
 // Clean up the rows this script created.
 $db->execute('DELETE FROM security_incidents WHERE ip = ?', [$ip]);
 $db->execute('DELETE FROM security_ip_blocks WHERE ip = ?', [$ip]);
 $db->execute('DELETE FROM security_failed_attempts WHERE ip = ?', [$ip]);
+} finally {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+}
 
 echo $failures === 0 ? "\nSITE INTEGRATION: ALL CHECKS PASSED\n" : "\nSITE INTEGRATION: {$failures} CHECK(S) FAILED\n";
 

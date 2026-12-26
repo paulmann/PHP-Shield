@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Deynekin\PhpShield\RateLimiting;
 
 use Redis;
-use RedisException;
 
 /**
  * Production-grade sliding-window rate limiter using Redis.
@@ -17,11 +16,12 @@ use RedisException;
  */
 class RedisRateLimiter implements RateLimiterInterface, StrictRateLimiterInterface
 {
-    private const WINDOW_SCRIPT = <<<'LUA'
+    private const string WINDOW_SCRIPT = <<<'LUA'
 local key = KEYS[1]
 local now = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
 local ttl = tonumber(ARGV[3])
+local limit = tonumber(ARGV[4])
 local kind = redis.call('TYPE', key)
 if type(kind) == 'table' and kind.ok ~= 'hash' then
     redis.call('DEL', key)
@@ -39,10 +39,15 @@ if w ~= current_start then
     c = 0
     w = current_start
 end
-c = c + 1
+local elapsed = now - current_start
+local allowed = 0
+if limit > 0 and (c + 1) * window + p * (window - elapsed) <= limit * window then
+    c = c + 1
+    allowed = 1
+end
 redis.call('HSET', key, 'w', w, 'c', c, 'p', p)
 redis.call('PEXPIRE', key, ttl)
-return {c, p, w}
+return {allowed, c, p, w}
 LUA;
 
     public function __construct(
@@ -51,22 +56,20 @@ LUA;
     ) {
     }
 
+    #[\Override]
     public function allow(string $key, int $limit, int $windowSeconds): bool
     {
         try {
             return $this->consume($key, $limit, $windowSeconds);
-        } catch (RedisException $exception) {
+        } catch (\Throwable $exception) {
             // Fail open: a Redis outage must not block every visitor.
-            error_log('PHP-Shield RedisRateLimiter error: ' . $exception->getMessage());
-
-            return true;
-        } catch (\RuntimeException $exception) {
             error_log('PHP-Shield RedisRateLimiter error: ' . $exception->getMessage());
 
             return true;
         }
     }
 
+    #[\Override]
     public function allowStrict(string $key, int $limit, int $windowSeconds): bool
     {
         return $this->consume($key, $limit, $windowSeconds);
@@ -76,31 +79,27 @@ LUA;
     {
         $windowSeconds = max(1, $windowSeconds);
         $now = time();
-        $windowStart = SlidingWindowCounter::windowStart($now, $windowSeconds);
         $ttlMilliseconds = ($windowSeconds * 2 + 1) * 1000;
         $raw = $this->redis->eval(
             self::WINDOW_SCRIPT,
-            [$this->prefix . $key, (string) $now, (string) $windowSeconds, (string) $ttlMilliseconds],
+            [
+                $this->prefix . $key,
+                (string) $now,
+                (string) $windowSeconds,
+                (string) $ttlMilliseconds,
+                (string) max(0, $limit),
+            ],
             1
         );
 
-        if (!is_array($raw) || count($raw) < 3) {
+        if (!is_array($raw) || count($raw) < 4) {
             throw new \RuntimeException('Redis window script returned an unexpected result.');
         }
 
-        $current = $this->scriptInt($raw[0]);
-        $previous = $this->scriptInt($raw[1]);
-        $bucketStart = $this->scriptInt($raw[2]);
-
-        return SlidingWindowCounter::allows(
-            $current,
-            $previous,
-            $windowSeconds,
-            $now - $bucketStart,
-            max(1, $limit)
-        );
+        return $this->scriptInt($raw[0]) === 1;
     }
 
+    #[\Override]
     public function getRemaining(string $key, int $limit, int $windowSeconds): int
     {
         $windowSeconds = max(1, $windowSeconds);
@@ -128,13 +127,9 @@ LUA;
                 $previous,
                 $windowSeconds,
                 $now - $windowStart,
-                max(1, $limit)
+                $limit
             );
-        } catch (RedisException $exception) {
-            error_log('PHP-Shield RedisRateLimiter error: ' . $exception->getMessage());
-
-            return max(0, $limit);
-        } catch (\RuntimeException $exception) {
+        } catch (\Throwable $exception) {
             error_log('PHP-Shield RedisRateLimiter error: ' . $exception->getMessage());
 
             return max(0, $limit);

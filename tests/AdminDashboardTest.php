@@ -17,10 +17,13 @@ use PHPUnit\Framework\TestCase;
 
 class AdminDashboardTest extends TestCase
 {
+    /** @psalm-suppress PropertyNotSetInConstructor */
     private InMemoryBlockStore $store;
 
+    /** @psalm-suppress PropertyNotSetInConstructor */
     private FakeSession $session;
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->store = new InMemoryBlockStore();
@@ -108,9 +111,12 @@ class AdminDashboardTest extends TestCase
         $dashboard = $this->dashboard();
 
         $safe = $dashboard->getSafeConfig();
-
-        $this->assertSame('[REDACTED]', $safe['admin']['password_hash']);
-        $this->assertSame('[REDACTED]', $safe['redis']['password']);
+        $admin = $safe['admin'] ?? null;
+        $redis = $safe['redis'] ?? null;
+        $this->assertIsArray($admin);
+        $this->assertIsArray($redis);
+        $this->assertSame('[REDACTED]', $admin['password_hash'] ?? null);
+        $this->assertSame('[REDACTED]', $redis['password'] ?? null);
     }
 
     public function testExpiredSessionIsNotAuthenticated(): void
@@ -315,7 +321,7 @@ class AdminDashboardTest extends TestCase
         $dashboard->logout();
 
         $types = array_map(
-            static fn (array $incident): string => (string) ($incident['type'] ?? ''),
+            static fn (array $incident): string => $incident['type'],
             $this->store->incidents
         );
 

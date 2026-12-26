@@ -1,4 +1,5 @@
 # Architecture
+**English** · [Русский](13-Architecture.ru.md) · [Deutsch](13-Architecture.de.md) · [Español](13-Architecture.es.md) · [中文](13-Architecture.zh.md) · [हिन्दी](13-Architecture.hi.md)
 
 ## Four layers, two classes with a job each
 

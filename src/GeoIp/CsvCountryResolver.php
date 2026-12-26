@@ -36,8 +36,11 @@ final class CsvCountryResolver implements CountryResolverInterface
             throw new ConfigurationException('GeoIP database file is not readable: ' . $path);
         }
 
+        clearstatcache(true, $path);
         $stat = @stat($path);
-        $cacheKey = (realpath($path) ?: $path) . ':' . (is_array($stat) ? $stat['mtime'] . ':' . $stat['size'] : '');
+        $resolvedPath = realpath($path);
+        $cacheKey = ($resolvedPath !== false ? $resolvedPath : $path)
+            . ':' . (is_array($stat) ? $stat['mtime'] . ':' . $stat['size'] : '');
 
         if (isset(self::$cache[$cacheKey])) {
             [$this->ranges4, $this->ranges6] = self::$cache[$cacheKey];
@@ -54,6 +57,10 @@ final class CsvCountryResolver implements CountryResolverInterface
         foreach ($lines as $line) {
             $line = trim($line);
 
+            if (str_starts_with($line, "\xEF\xBB\xBF")) {
+                $line = trim(substr($line, 3));
+            }
+
             if ($line === '' || str_starts_with($line, '#')) {
                 continue;
             }
@@ -64,10 +71,10 @@ final class CsvCountryResolver implements CountryResolverInterface
                 throw new ConfigurationException('GeoIP database contains a malformed line.');
             }
 
-            $cidr = trim((string) $columns[0]);
-            $country = strtoupper(trim((string) $columns[1]));
+            $cidr = trim($columns[0] ?? '');
+            $country = strtoupper(trim($columns[1] ?? ''));
 
-            if ($cidr === 'network' || $cidr === 'cidr') {
+            if (in_array(strtolower($cidr), ['network', 'cidr'], true)) {
                 continue;
             }
 
@@ -75,6 +82,7 @@ final class CsvCountryResolver implements CountryResolverInterface
                 throw new ConfigurationException('GeoIP database contains an invalid range or country code.');
             }
 
+            $cidr = self::normalizeMappedCidr($cidr);
             $bounds = self::bounds($cidr);
 
             if ($bounds === null) {
@@ -88,8 +96,8 @@ final class CsvCountryResolver implements CountryResolverInterface
             }
         }
 
-        usort($this->ranges4, static fn (array $a, array $b): int => strcmp($a['start'], $b['start']));
-        usort($this->ranges6, static fn (array $a, array $b): int => strcmp($a['start'], $b['start']));
+        $this->ranges4 = self::normalizeRanges($this->ranges4);
+        $this->ranges6 = self::normalizeRanges($this->ranges6);
 
         self::$cache[$cacheKey] = [$this->ranges4, $this->ranges6];
 
@@ -98,6 +106,7 @@ final class CsvCountryResolver implements CountryResolverInterface
         }
     }
 
+    #[\Override]
     public function country(string $ip): ?string
     {
         $packed = @inet_pton(trim($ip));
@@ -106,11 +115,26 @@ final class CsvCountryResolver implements CountryResolverInterface
             return null;
         }
 
-        if (strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
-            $packed = substr($packed, 12);
+        if (strlen($packed) === 16) {
+            if (substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
+                $country = self::lookup($this->ranges4, substr($packed, 12));
+
+                if ($country !== null) {
+                    return $country;
+                }
+            }
+
+            return self::lookup($this->ranges6, $packed);
         }
 
-        $ranges = strlen($packed) === 4 ? $this->ranges4 : $this->ranges6;
+        return self::lookup($this->ranges4, $packed);
+    }
+
+    /**
+     * @param list<array{start: string, end: string, country: string}> $ranges
+     */
+    private static function lookup(array $ranges, string $packed): ?string
+    {
         $low = 0;
         $high = count($ranges) - 1;
         $candidate = null;
@@ -134,11 +158,94 @@ final class CsvCountryResolver implements CountryResolverInterface
     }
 
     /**
+     * @param array{start: string, end: string, country: string} $a
+     * @param array{start: string, end: string, country: string} $b
+     */
+    private static function compareRanges(array $a, array $b): int
+    {
+        return strcmp($a['start'], $b['start']);
+    }
+
+    /**
+     * Sort the ranges and merge same-country overlaps so the binary search
+     * never has to guess between conflicting entries.
+     *
+     * @param list<array{start: string, end: string, country: string}> $ranges
+     * @return list<array{start: string, end: string, country: string}>
+     */
+    private static function normalizeRanges(array $ranges): array
+    {
+        usort($ranges, self::compareRanges(...));
+        /** @var list<array{start: string, end: string, country: string}> $normalized */
+        $normalized = [];
+        /** @var array{start: string, end: string, country: string}|null $last */
+        $last = null;
+
+        foreach ($ranges as $range) {
+            if ($last !== null && strcmp($range['start'], $last['end']) <= 0) {
+                if ($range['country'] !== $last['country']) {
+                    throw new ConfigurationException('GeoIP database contains overlapping ranges with different countries.');
+                }
+
+                if (strcmp($range['end'], $last['end']) > 0) {
+                    $last['end'] = $range['end'];
+                }
+
+                continue;
+            }
+
+            if ($last !== null) {
+                $normalized[] = $last;
+            }
+
+            $last = $range;
+        }
+
+        if ($last !== null) {
+            $normalized[] = $last;
+        }
+
+        return $normalized;
+    }
+
+    private static function normalizeMappedCidr(string $cidr): string
+    {
+        $parts = explode('/', $cidr, 2);
+
+        if (count($parts) !== 2) {
+            return $cidr;
+        }
+
+        $bits = (int) $parts[1];
+        $packed = @inet_pton(trim($parts[0]));
+
+        if (
+            $packed === false
+            || strlen($packed) !== 16
+            || $bits < 96
+            || $bits > 128
+            || substr($packed, 0, 12) !== "\0\0\0\0\0\0\0\0\0\0\xff\xff"
+        ) {
+            return $cidr;
+        }
+
+        $mapped = @inet_ntop(substr($packed, 12));
+
+        return $mapped !== false ? $mapped . '/' . ($bits - 96) : $cidr;
+    }
+
+    /**
      * @return array{0: string, 1: string}|null
      */
     private static function bounds(string $cidr): ?array
     {
-        [$subnet, $bitsText] = explode('/', $cidr, 2);
+        $parts = explode('/', $cidr, 2);
+
+        if (count($parts) !== 2) {
+            return null;
+        }
+
+        [$subnet, $bitsText] = $parts;
         $packed = @inet_pton(trim($subnet));
 
         if ($packed === false || preg_match('/^\d{1,3}$/', $bitsText) !== 1) {
@@ -168,12 +275,15 @@ final class CsvCountryResolver implements CountryResolverInterface
 
         $end = $start;
 
-        for ($index = $bytes - 1; $index >= $fullBytes; $index--) {
+        for ($index = $bytes - 1; $index > $fullBytes; $index--) {
             $end[$index] = "\xff";
+        }
 
-            if ($index === $fullBytes && $remaining === 0) {
-                break;
-            }
+        if ($remaining > 0) {
+            $hostMask = (0xff >> $remaining) & 0xff;
+            $end[$fullBytes] = chr(ord($start[$fullBytes]) | $hostMask);
+        } elseif ($fullBytes < $bytes) {
+            $end[$fullBytes] = "\xff";
         }
 
         return [$start, $end];

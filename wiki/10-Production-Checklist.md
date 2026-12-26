@@ -1,4 +1,5 @@
 # Production checklist
+**English** · [Русский](10-Production-Checklist.ru.md) · [Deutsch](10-Production-Checklist.de.md) · [Español](10-Production-Checklist.es.md) · [中文](10-Production-Checklist.zh.md) · [हिन्दी](10-Production-Checklist.hi.md)
 
 A deploy checklist, in the order that avoids surprises. Each item is something that has gone wrong in
 a real deployment of this pattern.

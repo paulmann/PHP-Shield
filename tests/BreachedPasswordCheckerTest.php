@@ -59,11 +59,13 @@ class BreachedPasswordCheckerTest extends TestCase
         $hash = strtoupper(sha1('password'));
         $transport = (new FakeTransport())->respond(200, substr($hash, 5) . ':42');
         $cache = new class () implements ReputationCacheInterface {
+            #[\Override]
             public function get(string $key): mixed
             {
                 throw new RuntimeException('cache down');
             }
 
+            #[\Override]
             public function set(string $key, mixed $value, int $ttlSeconds): void
             {
                 throw new RuntimeException('cache down');

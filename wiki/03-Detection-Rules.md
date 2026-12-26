@@ -1,4 +1,5 @@
 # Detection rules
+**English** · [Русский](03-Detection-Rules.ru.md) · [Deutsch](03-Detection-Rules.de.md) · [Español](03-Detection-Rules.es.md) · [中文](03-Detection-Rules.zh.md) · [हिन्दी](03-Detection-Rules.hi.md)
 
 ## The fourteen shipped rules
 

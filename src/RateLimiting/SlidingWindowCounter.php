@@ -29,7 +29,11 @@ final class SlidingWindowCounter
         $windowSeconds = max(1, $windowSeconds);
         $elapsedSeconds = max(0, min($windowSeconds, $elapsedSeconds));
 
-        return $currentHits + $previousHits * (($windowSeconds - $elapsedSeconds) / $windowSeconds);
+        $current = (float) $currentHits;
+        $previous = (float) $previousHits;
+        $weight = (float) ($windowSeconds - $elapsedSeconds) / (float) $windowSeconds;
+
+        return $current + $previous * $weight;
     }
 
     public static function allows(
@@ -39,12 +43,16 @@ final class SlidingWindowCounter
         int $elapsedSeconds,
         int $limit
     ): bool {
+        if ($limit <= 0) {
+            return false;
+        }
+
         $windowSeconds = max(1, $windowSeconds);
         $elapsedSeconds = max(0, min($windowSeconds, $elapsedSeconds));
 
         // Integer form of current + previous * (window - elapsed) / window <= limit.
         return $currentHits * $windowSeconds + $previousHits * ($windowSeconds - $elapsedSeconds)
-            <= max(1, $limit) * $windowSeconds;
+            <= $limit * $windowSeconds;
     }
 
     public static function remaining(
@@ -54,9 +62,13 @@ final class SlidingWindowCounter
         int $elapsedSeconds,
         int $limit
     ): int {
+        if ($limit <= 0) {
+            return 0;
+        }
+
         $windowSeconds = max(1, $windowSeconds);
         $elapsedSeconds = max(0, min($windowSeconds, $elapsedSeconds));
-        $available = max(1, $limit) * $windowSeconds
+        $available = $limit * $windowSeconds
             - $currentHits * $windowSeconds
             - $previousHits * ($windowSeconds - $elapsedSeconds);
 

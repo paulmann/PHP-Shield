@@ -14,12 +14,28 @@ class CidrMatcher
         $range = trim($range);
 
         if (!str_contains($range, '/')) {
-            return $ip === $range;
+            $ipBin = @inet_pton($ip);
+            $rangeBin = @inet_pton($range);
+
+            if ($ipBin === false || $rangeBin === false) {
+                return false;
+            }
+
+            $ipBin = self::normalizeMapped($ipBin);
+            $rangeBin = self::normalizeMapped($rangeBin);
+
+            return $ipBin === $rangeBin;
         }
 
-        [$subnet, $bitsStr] = explode('/', $range, 2);
+        $parts = explode('/', $range, 2);
 
-        if (preg_match('/^\d+$/', $bitsStr) !== 1) {
+        if (count($parts) !== 2) {
+            return false;
+        }
+
+        [$subnet, $bitsStr] = $parts;
+
+        if (preg_match('/^(?:0|[1-9]\d{0,2})$/', $bitsStr) !== 1) {
             return false;
         }
 
@@ -30,6 +46,13 @@ class CidrMatcher
 
         if ($ipBin === false || $subnetBin === false) {
             return false;
+        }
+
+        $ipBin = self::normalizeMapped($ipBin);
+
+        if (strlen($subnetBin) === 16 && self::isMappedPacked($subnetBin) && $bits >= 96) {
+            $subnetBin = substr($subnetBin, 12);
+            $bits -= 96;
         }
 
         $ipVersion = strlen($ipBin) === 4 ? 4 : 6;
@@ -88,13 +111,19 @@ class CidrMatcher
             return false;
         }
 
-        [$subnet, $bits] = explode('/', $range, 2);
+        $parts = explode('/', $range, 2);
+
+        if (count($parts) !== 2) {
+            return false;
+        }
+
+        [$subnet, $bits] = $parts;
 
         if (filter_var($subnet, FILTER_VALIDATE_IP) === false) {
             return false;
         }
 
-        if (preg_match('/^\d{1,3}$/', $bits) !== 1) {
+        if (preg_match('/^(?:0|[1-9]\d{0,2})$/', $bits) !== 1) {
             return false;
         }
 
@@ -112,8 +141,26 @@ class CidrMatcher
             return false;
         }
 
-        [, $bits] = explode('/', $range, 2);
+        $parts = explode('/', $range, 2);
 
-        return preg_match('/^\d+$/', $bits) === 1 && (int) $bits === 0;
+        if (count($parts) !== 2) {
+            return false;
+        }
+
+        return preg_match('/^0+$/', $parts[1]) === 1;
+    }
+
+    private static function isMappedPacked(string $packed): bool
+    {
+        return strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff";
+    }
+
+    private static function normalizeMapped(string $packed): string
+    {
+        if (self::isMappedPacked($packed)) {
+            return substr($packed, 12);
+        }
+
+        return $packed;
     }
 }

@@ -17,9 +17,10 @@ declare(strict_types=1);
 
 require __DIR__ . '/../vendor/autoload.php';
 
-use Deynekin\PhpShield\Exception\ThreatIntelException;
 use Deynekin\PhpShield\Exception\ConfigurationException;
+use Deynekin\PhpShield\Exception\ThreatIntelException;
 use Deynekin\PhpShield\ShieldFactory;
+use Deynekin\PhpShield\Support\Config;
 use Deynekin\PhpShield\Support\ConfigPath;
 
 $projectRoot = dirname(__DIR__);
@@ -36,17 +37,37 @@ try {
     exit(2);
 }
 
-$config = require $configPath;
-
-if (!is_array($config)) {
-    $config = [];
+try {
+    $config = Config::fromFile($configPath);
+} catch (Throwable $exception) {
+    fwrite(STDERR, 'Configuration file failed to load: ' . $exception->getMessage() . "\n");
+    exit(2);
 }
 
 $singleIp = null;
 $limitOverride = null;
 $statusOnly = false;
+$cliArguments = static function (mixed $raw): array {
+    if (!is_array($raw)) {
+        return [];
+    }
 
-foreach (array_slice($argv, 1) as $argument) {
+    $arguments = [];
+
+    foreach (array_keys($raw) as $index) {
+        /** @var mixed $argument */
+        $argument = $raw[$index] ?? null;
+
+        if (is_string($argument)) {
+            $arguments[] = $argument;
+        }
+    }
+
+    return $arguments;
+};
+$arguments = $cliArguments($_SERVER['argv'] ?? []);
+
+foreach (array_slice($arguments, 1) as $argument) {
     if ($argument === '--status') {
         $statusOnly = true;
 
@@ -54,28 +75,52 @@ foreach (array_slice($argv, 1) as $argument) {
     }
 
     if (str_starts_with($argument, '--ip=')) {
-        $singleIp = substr($argument, strlen('--ip='));
+        $singleIp = trim(substr($argument, strlen('--ip=')));
+
+        if ($singleIp === '' || filter_var($singleIp, FILTER_VALIDATE_IP) === false) {
+            fwrite(STDERR, "Invalid --ip value; expected an IP address.\n");
+            exit(2);
+        }
 
         continue;
     }
 
     if (str_starts_with($argument, '--limit=')) {
-        $value = substr($argument, strlen('--limit='));
-        $limitOverride = is_numeric($value) ? (int) $value : null;
+        $value = trim(substr($argument, strlen('--limit=')));
+
+        if (preg_match('/^[1-9]\d*$/', $value) !== 1) {
+            fwrite(STDERR, "Invalid --limit value; expected a positive integer.\n");
+            exit(2);
+        }
+
+        $limitOverride = (int) $value;
+
+        continue;
+    }
+
+    if (str_starts_with($argument, '-')) {
+        fwrite(STDERR, "Unknown option: {$argument}\n");
+        exit(2);
     }
 }
 
-$dbHost = getenv('DB_HOST');
-$dbUser = getenv('DB_USER');
-$dbPass = getenv('DB_PASS');
-$dbName = getenv('DB_NAME');
-
+$required = [
+    'DB_HOST' => getenv('DB_HOST'),
+    'DB_USER' => getenv('DB_USER'),
+    'DB_PASS' => getenv('DB_PASS'),
+    'DB_NAME' => getenv('DB_NAME'),
+];
 $missing = [];
+$databaseValues = [];
 
-foreach (['DB_HOST' => $dbHost, 'DB_USER' => $dbUser, 'DB_PASS' => $dbPass, 'DB_NAME' => $dbName] as $name => $value) {
+foreach ($required as $name => $value) {
     if (!is_string($value) || $value === '') {
         $missing[] = $name;
+
+        continue;
     }
+
+    $databaseValues[$name] = $value;
 }
 
 if ($missing !== []) {
@@ -92,6 +137,11 @@ if (!class_exists(mysqli::class)) {
     exit(2);
 }
 
+$dbHost = $databaseValues['DB_HOST'] ?? '';
+$dbUser = $databaseValues['DB_USER'] ?? '';
+$dbPass = $databaseValues['DB_PASS'] ?? '';
+$dbName = $databaseValues['DB_NAME'] ?? '';
+
 try {
     $mysqli = new mysqli($dbHost, $dbUser, $dbPass, $dbName);
 } catch (mysqli_sql_exception $exception) {
@@ -103,22 +153,22 @@ $checker = ShieldFactory::createReputationChecker($config, $mysqli);
 
 if ($checker === null) {
     fwrite(STDERR, "IP reputation is disabled or has no API key: nothing to do.\n");
-    exit(1);
-}
-
-if (!$checker->isAsync()) {
-    fwrite(STDERR, "ip_reputation.mode is 'sync': lookups happen inline, the queue is unused.\n");
-    exit(1);
-}
-
-if ($statusOnly) {
-    printf("queue=%d providers=%s mode=async\n", $checker->queueSize(), implode(',', $checker->providerNames()));
     exit(0);
 }
 
-if (is_string($singleIp) && $singleIp !== '') {
+if ($statusOnly) {
+    printf(
+        "queue=%d providers=%s mode=%s\n",
+        $checker->queueSize(),
+        implode(',', $checker->providerNames()),
+        $checker->isAsync() ? 'async' : 'sync'
+    );
+    exit(0);
+}
+
+if ($singleIp !== null) {
     try {
-        $reputation = $checker->fetch($singleIp);
+        $reputation = $checker->fetchOrThrow($singleIp);
     } catch (ThreatIntelException $exception) {
         fwrite(STDERR, 'lookup failed: ' . $exception->getMessage() . "\n");
         exit(3);
@@ -140,11 +190,33 @@ if (is_string($singleIp) && $singleIp !== '') {
     exit(0);
 }
 
+if (!$checker->isAsync()) {
+    fwrite(STDERR, "ip_reputation.mode is 'sync': lookups happen inline, the queue is unused.\n");
+    exit(0);
+}
+
+if (is_int($limitOverride)) {
+    /** @var mixed $reputationConfig */
+    $reputationConfig = $config['ip_reputation'] ?? null;
+
+    if (is_array($reputationConfig)) {
+        $reputationConfig['per_run'] = $limitOverride;
+        $config['ip_reputation'] = $reputationConfig;
+    }
+}
+
 $worker = ShieldFactory::createReputationWorker($config, $mysqli);
 
 if ($worker === null) {
     fwrite(STDERR, "Worker is not available for the current configuration.\n");
-    exit(1);
+    exit(0);
+}
+
+$lockHandle = @fopen(sys_get_temp_dir() . '/php-shield-reputation-worker.lock', 'c');
+
+if ($lockHandle !== false && !flock($lockHandle, LOCK_EX | LOCK_NB)) {
+    fwrite(STDERR, "Another reputation worker run is already in progress.\n");
+    exit(0);
 }
 
 $stats = $worker->drain();

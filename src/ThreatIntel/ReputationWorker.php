@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Deynekin\PhpShield\ThreatIntel;
 
+use Deynekin\PhpShield\Exception\ThreatIntelException;
 use Throwable;
 
 /**
@@ -41,34 +42,63 @@ final class ReputationWorker
         }
 
         $budget = $this->perRun > 0 ? $this->perRun : PHP_INT_MAX;
+        $batches = 0;
 
-        foreach ($this->queue->claim(max(1, $this->batchSize)) as $ip) {
-            if ($stats['fetched'] + $stats['empty'] + $stats['failed'] >= $budget) {
-                // The queue keeps the address; the next run continues here.
-                $stats['skipped']++;
+        do {
+            $batch = $this->queue->claim(max(1, $this->batchSize));
 
-                continue;
+            if ($batch === []) {
+                break;
             }
 
-            $stats['processed']++;
+            $budgetReached = false;
 
-            try {
-                $reputation = $this->checker->fetchOrThrow($ip);
-            } catch (Throwable $exception) {
-                $stats['failed']++;
-                $this->queue->fail($ip, $exception->getMessage(), $this->retryAfterSeconds);
+            foreach ($batch as $ip) {
+                $used = $stats['fetched'] + $stats['empty'] + $stats['failed'];
 
-                continue;
+                if ($used >= $budget) {
+                    // The queue keeps the address; the next run continues here.
+                    $stats['skipped']++;
+                    $budgetReached = true;
+
+                    continue;
+                }
+
+                $stats['processed']++;
+
+                try {
+                    $reputation = $this->checker->fetchOrThrow($ip);
+                } catch (ThreatIntelException $exception) {
+                    $stats['failed']++;
+                    $retryAfter = $exception->getRetryAfter() > 0
+                        ? $exception->getRetryAfter()
+                        : $this->retryAfterSeconds;
+                    $this->queue->fail($ip, $exception->getMessage(), $retryAfter);
+
+                    continue;
+                } catch (Throwable $exception) {
+                    error_log('PHP-Shield ReputationWorker: ' . $exception->getMessage());
+                    $stats['failed']++;
+                    $this->queue->fail($ip, $exception->getMessage(), $this->retryAfterSeconds);
+
+                    continue;
+                }
+
+                if ($reputation instanceof IpReputation) {
+                    $stats['fetched']++;
+                } else {
+                    $stats['empty']++;
+                }
+
+                $this->queue->complete($ip);
             }
 
-            if ($reputation instanceof IpReputation) {
-                $stats['fetched']++;
-            } else {
-                $stats['empty']++;
-            }
+            $batches++;
 
-            $this->queue->complete($ip);
-        }
+            if ($budgetReached || $batches >= 1000) {
+                break;
+            }
+        } while ($stats['fetched'] + $stats['empty'] + $stats['failed'] < $budget);
 
         $stats['queued'] = $this->queue->size();
 

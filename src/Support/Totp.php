@@ -42,8 +42,9 @@ final class Totp
 
         $timestamp = $now ?? time();
         $counter = intdiv($timestamp, self::PERIOD);
+        $window = max(0, $window);
 
-        for ($offset = max(0, $window); $offset >= -$window; $offset--) {
+        for ($offset = $window; $offset >= -$window; $offset--) {
             $candidate = $counter + $offset;
 
             if ($candidate < 0) {

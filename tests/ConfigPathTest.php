@@ -10,8 +10,9 @@ use PHPUnit\Framework\TestCase;
 
 class ConfigPathTest extends TestCase
 {
-    private string $root;
+    private string $root = '';
 
+    #[\Override]
     protected function setUp(): void
     {
         $this->root = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'php-shield-config-' . bin2hex(random_bytes(6));
@@ -26,6 +27,7 @@ class ConfigPathTest extends TestCase
         $this->write('operator-evil/config/outside.php', '<?php return [];');
     }
 
+    #[\Override]
     protected function tearDown(): void
     {
         $this->remove($this->root);
@@ -96,7 +98,13 @@ class ConfigPathTest extends TestCase
             return;
         }
 
-        foreach (scandir($path) ?: [] as $entry) {
+        $entries = scandir($path);
+
+        if (!is_array($entries)) {
+            return;
+        }
+
+        foreach ($entries as $entry) {
             if ($entry === '.' || $entry === '..') {
                 continue;
             }

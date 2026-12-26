@@ -18,24 +18,66 @@ use Deynekin\PhpShield\ThreatIntel\AbuseIpDbProvider;
 use Deynekin\PhpShield\ThreatIntel\CurlTransport;
 use Deynekin\PhpShield\ThreatIntel\IpReputation;
 
-$ip = '8.8.8.8';
+$ip = '8.8.8.8'; // NOSONAR: documentation default address for the live smoke test
 $providerName = 'com';
+$positional = [];
+$cliArguments = static function (mixed $raw): array {
+    if (!is_array($raw)) {
+        return [];
+    }
 
-foreach (array_slice($argv, 1) as $argument) {
+    $arguments = [];
+
+    foreach (array_keys($raw) as $index) {
+        /** @var mixed $argument */
+        $argument = $raw[$index] ?? null;
+
+        if (is_string($argument)) {
+            $arguments[] = $argument;
+        }
+    }
+
+    return $arguments;
+};
+$arguments = $cliArguments($_SERVER['argv'] ?? []);
+
+foreach (array_slice($arguments, 1) as $argument) {
     if (str_starts_with($argument, '--provider=')) {
-        $providerName = substr($argument, strlen('--provider='));
+        $providerName = strtolower(trim(substr($argument, strlen('--provider='))));
+
+        if ($providerName !== 'com' && $providerName !== 'ru') {
+            fwrite(STDERR, "Unknown provider; use --provider=com or --provider=ru.\n");
+            exit(2);
+        }
+
         continue;
     }
 
-    $ip = $argument;
+    if (str_starts_with($argument, '-')) {
+        fwrite(STDERR, "Unknown option: {$argument}\n");
+        exit(2);
+    }
+
+    $positional[] = $argument;
+}
+
+if (count($positional) > 1) {
+    fwrite(STDERR, "Only one IP address may be passed.\n");
+    exit(2);
+}
+
+if ($positional !== []) {
+    $ip = $positional[0];
 }
 
 $key = getenv($providerName === 'ru' ? 'ABUSEIPDB_RU_API_KEY' : 'ABUSEIPDB_API_KEY');
 
-if (!is_string($key) || $key === '') {
+if (!is_string($key) || trim($key) === '') {
     fwrite(STDERR, "Set ABUSEIPDB_API_KEY (or ABUSEIPDB_RU_API_KEY) first.\n");
     exit(1);
 }
+
+$key = trim($key);
 
 $provider = $providerName === 'ru'
     ? AbuseIpDbProvider::ru(new CurlTransport(), $key)

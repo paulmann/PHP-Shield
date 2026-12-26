@@ -21,15 +21,19 @@ class ThreatIntelException extends ShieldException
 
     public static function rateLimited(string $provider, int $retryAfter): self
     {
+        $retryAfter = max(0, $retryAfter);
         $exception = new self("{$provider}: rate limit reached, retry after {$retryAfter} second(s).");
-        $exception->retryAfter = max(0, $retryAfter);
+        $exception->retryAfter = $retryAfter;
 
         return $exception;
     }
 
-    public static function unavailable(string $provider, string $reason): self
+    public static function unavailable(string $provider, string $reason, int $retryAfter = 0): self
     {
-        return new self("{$provider}: {$reason}");
+        $exception = new self("{$provider}: {$reason}");
+        $exception->retryAfter = max(0, $retryAfter);
+
+        return $exception;
     }
 
     public function getRetryAfter(): int

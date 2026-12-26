@@ -58,6 +58,13 @@ final class AdminDashboard
         $this->config = Config::fromArray($config);
         $this->validateTotpConfiguration();
 
+        if ($this->config->nestedBool('admin.reject_breached_passwords', false) && $this->breachedPasswordChecker === null) {
+            error_log(
+                'PHP-Shield AdminDashboard: admin.reject_breached_passwords is enabled '
+                . 'but no BreachedPasswordChecker was provided; the breach check is skipped.'
+            );
+        }
+
         if ($session instanceof SessionInterface) {
             $this->session = $session;
 
@@ -69,6 +76,7 @@ final class AdminDashboard
             'samesite' => $this->config->nestedString('admin.cookie_samesite', 'Strict'),
         ];
 
+        /** @var mixed $secure */
         $secure = $this->config->raw('admin.cookie_secure');
 
         if (is_bool($secure)) {
@@ -206,6 +214,7 @@ final class AdminDashboard
     public function logout(): void
     {
         $wasAuthenticated = $this->session->get(self::SESSION_AUTH) === true;
+        /** @var mixed $user */
         $user = $this->session->get(self::SESSION_USER);
         $this->session->destroy();
 
@@ -219,6 +228,7 @@ final class AdminDashboard
      */
     public function csrfToken(): string
     {
+        /** @var mixed $token */
         $token = $this->session->get(self::SESSION_CSRF);
 
         if (!is_string($token) || strlen($token) < 32) {
@@ -243,6 +253,7 @@ final class AdminDashboard
             return false;
         }
 
+        /** @var mixed $expected */
         $expected = $this->session->get(self::SESSION_CSRF);
 
         return is_string($expected) && $expected !== '' && hash_equals($expected, $token);
@@ -314,9 +325,15 @@ final class AdminDashboard
         $rows = [];
 
         foreach ($this->blockStore->getRecentIncidents(500) as $row) {
-            $type = $row['incident_type'] ?? $row['type'] ?? null;
+            /** @var mixed $incidentType */
+            $incidentType = $row['incident_type'] ?? null;
+            /** @var mixed $shortType */
+            $shortType = $row['type'] ?? null;
+            $type = is_string($incidentType)
+                ? $incidentType
+                : (is_string($shortType) ? $shortType : null);
 
-            if (!is_string($type) || !str_starts_with($type, 'admin_')) {
+            if ($type === null || !str_starts_with($type, 'admin_')) {
                 continue;
             }
 
@@ -363,6 +380,7 @@ final class AdminDashboard
         }
 
         $reason = mb_substr(trim($reason) !== '' ? $reason : 'Manual block', 0, 255);
+        $effectiveDuration = null;
 
         if ($type === 'permanent') {
             $this->blockStore->block($ip, $reason, null, 'permanent');
@@ -374,7 +392,7 @@ final class AdminDashboard
         $this->audit(
             'block',
             "Admin blocked {$ip}",
-            ['target_ip' => $ip, 'reason' => $reason, 'duration' => $duration, 'type' => $type],
+            ['target_ip' => $ip, 'reason' => $reason, 'duration' => $effectiveDuration, 'type' => $type],
             'medium'
         );
 
@@ -451,6 +469,7 @@ final class AdminDashboard
 
     private function registerFailure(): void
     {
+        /** @var mixed $failures */
         $failures = $this->session->get(self::SESSION_FAILURES);
         $count = is_int($failures) ? $failures + 1 : 1;
 
@@ -500,6 +519,7 @@ final class AdminDashboard
         }
 
         $sessionKey = 'php_shield_admin_totp_used_' . hash('sha256', $secret);
+        /** @var mixed $lastUsed */
         $lastUsed = $this->session->get($sessionKey);
 
         if (is_int($lastUsed) && $counter <= $lastUsed) {
@@ -525,8 +545,14 @@ final class AdminDashboard
     {
         $ip = is_string($this->clientIp) ? $this->clientIp : '';
 
-        if ($ip !== '' && $this->blockStore->countIncidents($ip, 60) >= 10) {
-            return;
+        if ($ip !== '') {
+            try {
+                if ($this->blockStore->countIncidents($ip, 60) >= 10) {
+                    return;
+                }
+            } catch (Throwable $exception) {
+                error_log('PHP-Shield AdminDashboard: incident count failed during login audit: ' . $exception->getMessage());
+            }
         }
 
         $this->audit(

@@ -65,8 +65,39 @@ class ReputationWorkerStartupTest extends TestCase
         );
 
         $this->assertIsResource($handle);
-        $stdout = (string) stream_get_contents($pipes[1]);
-        $stderr = (string) stream_get_contents($pipes[2]);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+        $stdout = '';
+        $stderr = '';
+        $open = [1 => $pipes[1], 2 => $pipes[2]];
+
+        while ($open !== []) {
+            $read = array_values($open);
+            $write = null;
+            $except = null;
+            $changed = @stream_select($read, $write, $except, 1);
+
+            if ($changed === false) {
+                break;
+            }
+
+            foreach ($open as $index => $stream) {
+                $chunk = stream_get_contents($stream);
+
+                if (is_string($chunk) && $chunk !== '') {
+                    if ($index === 1) {
+                        $stdout .= $chunk;
+                    } else {
+                        $stderr .= $chunk;
+                    }
+                }
+
+                if (feof($stream)) {
+                    unset($open[$index]);
+                }
+            }
+        }
+
         fclose($pipes[1]);
         fclose($pipes[2]);
         $exitCode = proc_close($handle);

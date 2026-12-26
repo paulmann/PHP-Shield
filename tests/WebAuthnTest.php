@@ -9,25 +9,35 @@ use PHPUnit\Framework\TestCase;
 
 class WebAuthnTest extends TestCase
 {
-    private const EC_PRIVATE_KEY = <<<'PEM'
------BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgHFg4G8G6B7tcNTdA
-n7hiLtMwc3+iu3PBLdRA+RVX5kOhRANCAASuf1tXwNvKomGxL4uStPZUGi8uJj2R
-dio0owXkWfxLQuVj6bSiydj5OIBwM2R7H8jH/Rt7yzj5ivYehC5ZyucT
------END PRIVATE KEY-----
-PEM;
-
     public function testRegistrationAndAssertionRoundTripWithEs256(): void
     {
-        $key = openssl_pkey_get_private(self::EC_PRIVATE_KEY);
-        $this->assertTrue($key !== false);
+        $keyOptions = [
+            'private_key_type' => OPENSSL_KEYTYPE_EC,
+            'curve_name' => 'prime256v1',
+        ];
+        $certLocations = openssl_get_cert_locations();
+        $caFile = $certLocations['ini_cafile'] ?? null;
+        $opensslConfig = is_string($caFile) && $caFile !== ''
+            ? dirname($caFile) . DIRECTORY_SEPARATOR . 'openssl.cnf'
+            : '';
+
+        if ($opensslConfig !== '' && is_file($opensslConfig)) {
+            $keyOptions['config'] = $opensslConfig;
+        }
+
+        $key = openssl_pkey_new($keyOptions);
+        $this->assertInstanceOf(\OpenSSLAsymmetricKey::class, $key);
 
         $details = openssl_pkey_get_details($key);
         $this->assertIsArray($details);
         $ec = $details['ec'] ?? null;
         $this->assertIsArray($ec);
-        $x = (string) ($ec['x'] ?? '');
-        $y = (string) ($ec['y'] ?? '');
+        $xRaw = $ec['x'] ?? null;
+        $yRaw = $ec['y'] ?? null;
+        $this->assertIsString($xRaw);
+        $this->assertIsString($yRaw);
+        $x = str_pad($xRaw, 32, "\0", STR_PAD_LEFT);
+        $y = str_pad($yRaw, 32, "\0", STR_PAD_LEFT);
         $this->assertSame(32, strlen($x));
         $this->assertSame(32, strlen($y));
 
@@ -64,7 +74,8 @@ PEM;
             $rpId
         );
 
-        $this->assertNotNull($credential);
+        $this->assertIsArray($credential);
+        $publicKey = $credential['public_key'];
         $this->assertSame(WebAuthn::base64UrlEncode($credentialId), $credential['credential_id']);
 
         $assertionClientData = (string) json_encode([
@@ -75,14 +86,16 @@ PEM;
         ]);
         $assertionAuthData = hash('sha256', $rpId, true) . chr(0x01) . pack('N', 1);
         $signed = $assertionAuthData . hash('sha256', $assertionClientData, true);
+        $signature = '';
         $signedOk = openssl_sign($signed, $signature, $key, OPENSSL_ALGO_SHA256);
         $this->assertTrue($signedOk);
+        $signature = self::requireString($signature);
 
         $newCounter = WebAuthn::verifyAssertion(
             WebAuthn::base64UrlEncode($assertionClientData),
             WebAuthn::base64UrlEncode($assertionAuthData),
             WebAuthn::base64UrlEncode($signature),
-            $credential['public_key'],
+            $publicKey,
             $challenge,
             $origin,
             $rpId,
@@ -94,7 +107,7 @@ PEM;
             WebAuthn::base64UrlEncode($assertionClientData),
             WebAuthn::base64UrlEncode($assertionAuthData),
             WebAuthn::base64UrlEncode($signature),
-            $credential['public_key'],
+            $publicKey,
             'wrong-challenge',
             $origin,
             $rpId,
@@ -104,7 +117,7 @@ PEM;
             WebAuthn::base64UrlEncode($assertionClientData),
             WebAuthn::base64UrlEncode($assertionAuthData),
             WebAuthn::base64UrlEncode($signature),
-            $credential['public_key'],
+            $publicKey,
             $challenge,
             'https://evil.example',
             $rpId,
@@ -114,7 +127,7 @@ PEM;
             WebAuthn::base64UrlEncode($assertionClientData),
             WebAuthn::base64UrlEncode($assertionAuthData),
             WebAuthn::base64UrlEncode($signature),
-            $credential['public_key'],
+            $publicKey,
             $challenge,
             $origin,
             $rpId,
@@ -122,15 +135,28 @@ PEM;
         ));
     }
 
+    private static function requireString(mixed $value): string
+    {
+        if (!is_string($value)) {
+            throw new \RuntimeException('Expected a string value.');
+        }
+
+        return $value;
+    }
+
     public function testOptionsExposeExpectedShapes(): void
     {
         $challenge = WebAuthn::base64UrlEncode('abc');
         $registration = WebAuthn::registrationOptions('example.com', 'Example', 'user-1', 'admin', $challenge);
-        $this->assertSame($challenge, $registration['challenge']);
-        $this->assertSame('example.com', $registration['rp']['id']);
-        $this->assertSame(WebAuthn::base64UrlEncode('user-1'), $registration['user']['id']);
+        $rp = $registration['rp'] ?? null;
+        $user = $registration['user'] ?? null;
+        $this->assertIsArray($rp);
+        $this->assertIsArray($user);
+        $this->assertSame($challenge, $registration['challenge'] ?? null);
+        $this->assertSame('example.com', $rp['id'] ?? null);
+        $this->assertSame(WebAuthn::base64UrlEncode('user-1'), $user['id'] ?? null);
         $authentication = WebAuthn::authenticationOptions('example.com', $challenge, ['cred-1']);
-        $this->assertSame([['type' => 'public-key', 'id' => 'cred-1']], $authentication['allowCredentials']);
+        $this->assertSame([['type' => 'public-key', 'id' => 'cred-1']], $authentication['allowCredentials'] ?? null);
     }
 
     public function testRegistrationRequiresTheUserPresenceFlag(): void
@@ -223,7 +249,7 @@ PEM;
      */
     private function cborMap(array $pairs): string
     {
-        $out = chr(0xa0 | count($pairs));
+        $out = chr(0xa0 | (count($pairs) & 0x1f));
 
         foreach ($pairs as [$key, $value]) {
             $out .= is_int($key) ? $this->cborInt($key) : $this->cborText($key);
@@ -236,20 +262,21 @@ PEM;
     private function cborInt(int $value): string
     {
         if ($value >= 0) {
-            return chr($value < 24 ? $value : 24) . ($value < 24 ? '' : chr($value));
+            return chr($value < 24 ? $value : 24) . ($value < 24 ? '' : chr($value & 0xff));
         }
 
         $value = -1 - $value;
-        return chr(0x20 | ($value < 24 ? $value : 24)) . ($value < 24 ? '' : chr($value));
+
+        return chr(0x20 | ($value < 24 ? $value : 24)) . ($value < 24 ? '' : chr($value & 0xff));
     }
 
     private function cborBytes(string $value): string
     {
-        return chr(0x58) . chr(strlen($value)) . $value;
+        return chr(0x58) . chr(strlen($value) & 0xff) . $value;
     }
 
     private function cborText(string $value): string
     {
-        return chr(0x60 | strlen($value)) . $value;
+        return chr(0x60 | (strlen($value) & 0x1f)) . $value;
     }
 }

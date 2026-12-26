@@ -17,7 +17,8 @@ final class CurlTransport implements HttpTransportInterface
 
     public function __construct(
         private readonly string $userAgent = 'PHP-Shield/2.0',
-        ?SsrfGuard $ssrfGuard = null
+        ?SsrfGuard $ssrfGuard = null,
+        private readonly int $maxResponseBytes = 5 * 1024 * 1024
     ) {
         $this->ssrfGuard = $ssrfGuard ?? new SsrfGuard();
     }
@@ -29,6 +30,20 @@ final class CurlTransport implements HttpTransportInterface
             throw ThreatIntelException::unavailable('http transport', 'URL is empty');
         }
 
+        $parts = parse_url($url);
+
+        if (!is_array($parts)) {
+            throw ThreatIntelException::unavailable('http transport', 'malformed URL');
+        }
+
+        /** @var mixed $schemeValue */
+        $schemeValue = $parts['scheme'] ?? null;
+        $scheme = is_string($schemeValue) ? strtolower($schemeValue) : '';
+
+        if ($scheme !== 'https') {
+            throw ThreatIntelException::unavailable('http transport', 'only HTTPS URLs are supported');
+        }
+
         $addresses = $this->ssrfGuard->resolveSafeUrl($url);
 
         if (!function_exists('curl_init')) {
@@ -38,7 +53,7 @@ final class CurlTransport implements HttpTransportInterface
         $headerLines = [];
 
         foreach ($headers as $name => $value) {
-            if (preg_match('/^[A-Za-z0-9-]+$/', $name) !== 1 || preg_match('/[\r\n\0]/', $value) === 1) {
+            if (preg_match('/^[A-Za-z0-9-]+\z/', $name) !== 1 || preg_match('/[\r\n\0]/', $value) === 1) {
                 throw ThreatIntelException::unavailable('http transport', 'invalid request header');
             }
 
@@ -52,16 +67,22 @@ final class CurlTransport implements HttpTransportInterface
         }
 
         $responseHeaders = [];
+        $body = '';
+        $state = new class () {
+            public bool $tooLarge = false;
+        };
+        $maxResponseBytes = max(1, $this->maxResponseBytes);
 
-        $timeoutMs = max(100, (int) round($timeout * 1000));
+        $timeoutMs = max(100, (int) round($timeout * 1000.0));
         $userAgent = $this->userAgent !== '' ? $this->userAgent : 'PHP-Shield/2.0';
-        $parts = parse_url($url);
-        $host = is_array($parts) && is_string($parts['host'] ?? null) ? trim($parts['host'], '[]') : '';
-        $scheme = is_array($parts) && is_string($parts['scheme'] ?? null) ? strtolower($parts['scheme']) : '';
-        $port = is_array($parts) && is_int($parts['port'] ?? null) ? $parts['port'] : ($scheme === 'https' ? 443 : 80);
+        /** @var mixed $hostValue */
+        $hostValue = $parts['host'] ?? null;
+        $host = is_string($hostValue) ? trim($hostValue, '[]') : '';
+        /** @var mixed $portValue */
+        $portValue = $parts['port'] ?? null;
+        $port = is_int($portValue) ? $portValue : 443;
         $options = [
             CURLOPT_URL => $url,
-            CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
@@ -71,7 +92,22 @@ final class CurlTransport implements HttpTransportInterface
             CURLOPT_PROXY => '',
             CURLOPT_USERAGENT => $userAgent,
             CURLOPT_HTTPHEADER => $headerLines,
-            CURLOPT_HEADERFUNCTION => static function ($resource, string $line) use (&$responseHeaders): int {
+            CURLOPT_WRITEFUNCTION => static function (mixed $resource, string $chunk) use (
+                &$body,
+                $state,
+                $maxResponseBytes
+            ): int {
+                if (strlen($body) + strlen($chunk) > $maxResponseBytes) {
+                    $state->tooLarge = true;
+
+                    return 0;
+                }
+
+                $body .= $chunk;
+
+                return strlen($chunk);
+            },
+            CURLOPT_HEADERFUNCTION => static function (mixed $resource, string $line) use (&$responseHeaders): int {
                 $parts = explode(':', $line, 2);
 
                 if (count($parts) === 2) {
@@ -93,14 +129,20 @@ final class CurlTransport implements HttpTransportInterface
             $options[CURLOPT_RESOLVE] = $resolve;
         }
 
-        curl_setopt_array($handle, $options);
+        if (!curl_setopt_array($handle, $options)) {
+            throw ThreatIntelException::unavailable('http transport', 'could not configure cURL');
+        }
 
-        $body = curl_exec($handle);
+        $result = curl_exec($handle);
         $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
         $errorNumber = curl_errno($handle);
         $error = curl_error($handle);
 
-        if ($errorNumber !== 0 || !is_string($body)) {
+        if ($state->tooLarge) {
+            throw ThreatIntelException::unavailable('http transport', 'response body exceeds the configured size limit');
+        }
+
+        if ($result === false || $errorNumber !== 0) {
             throw ThreatIntelException::unavailable('http transport', $error !== '' ? $error : 'request failed');
         }
 

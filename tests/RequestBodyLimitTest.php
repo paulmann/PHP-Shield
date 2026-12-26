@@ -14,35 +14,38 @@ use ReflectionMethod;
 
 class RequestBodyLimitTest extends TestCase
 {
-    public function testKnownOversizedContentLengthSkipsReadingTheBody(): void
-    {
-        $this->assertFalse($this->shouldRead(['CONTENT_LENGTH' => '65537'], 65536));
-        $this->assertFalse($this->shouldRead(['HTTP_CONTENT_LENGTH' => '65537'], 65536));
-        $this->assertFalse($this->shouldRead(['CONTENT_LENGTH' => '999999999999999999999999'], 65536));
-    }
-
-    public function testUnknownOrWithinLimitContentLengthStillReads(): void
-    {
-        $this->assertTrue($this->shouldRead([], 65536));
-        $this->assertTrue($this->shouldRead(['CONTENT_LENGTH' => '65536'], 65536));
-        $this->assertTrue($this->shouldRead(['CONTENT_LENGTH' => '0'], 65536));
-        $this->assertTrue($this->shouldRead(['CONTENT_LENGTH' => 'not-a-length'], 65536));
-    }
-
-    /**
-     * @param array<string, mixed> $server
-     */
-    private function shouldRead(array $server, int $maxBytes): bool
+    public function testOversizedExplicitBodyIsTruncatedToTheConfiguredLimit(): void
     {
         $shield = new Shield(
             new SecurityMiddleware(new InMemoryBlockStore()),
             new FakeRateLimiter(),
-            new IpResolver()
+            new IpResolver(),
+            ['max_body_scan_bytes' => 128]
         );
-        $method = new ReflectionMethod(Shield::class, 'shouldReadRequestBody');
-        /** @var bool $result */
-        $result = $method->invoke($shield, $server, $maxBytes);
+        $method = new ReflectionMethod(Shield::class, 'appendRawBody');
+        $result = $method->invoke($shield, ['q' => 'value'], str_repeat('a', 500), []);
+        $this->assertIsArray($result);
+        $rawBody = $result['__raw_body'] ?? null;
+        $this->assertIsString($rawBody);
+        $this->assertSame(128, strlen($rawBody));
+    }
 
-        return $result;
+    public function testDeclaredOversizedContentLengthDoesNotSkipTheBoundedRead(): void
+    {
+        $shield = new Shield(
+            new SecurityMiddleware(new InMemoryBlockStore()),
+            new FakeRateLimiter(),
+            new IpResolver(),
+            ['max_body_scan_bytes' => 128]
+        );
+        $method = new ReflectionMethod(Shield::class, 'appendRawBody');
+        $result = $method->invoke(
+            $shield,
+            [],
+            '{"q":"payload"}',
+            ['CONTENT_LENGTH' => '999999999999999999999999']
+        );
+        $this->assertIsArray($result);
+        $this->assertSame('{"q":"payload"}', $result['__raw_body'] ?? null);
     }
 }

@@ -17,27 +17,34 @@ final class SsrfGuard
 
     private const array ALLOWED_PORTS = [80, 443];
 
-    private const array BLOCKED_RANGES = [
-        '0.0.0.0/8',
-        '10.0.0.0/8',
-        '100.64.0.0/10',
-        '127.0.0.0/8',
-        '169.254.0.0/16',
-        '172.16.0.0/12',
-        '192.0.0.0/24',
-        '192.0.2.0/24',
-        '192.168.0.0/16',
-        '198.18.0.0/15',
-        '198.51.100.0/24',
-        '203.0.113.0/24',
-        '224.0.0.0/4',
-        '240.0.0.0/4',
-        '::/128',
-        '::1/128',
-        'fc00::/7',
-        'fe80::/10',
-        'ff00::/8',
-        '2001:db8::/32',
+    private const array BLOCKED_RANGES = [ // NOSONAR: intentional SSRF blocklist of non-public IP ranges
+        '0.0.0.0/8', // NOSONAR: intentional SSRF blocklist
+        '10.0.0.0/8', // NOSONAR: intentional SSRF blocklist
+        '100.64.0.0/10', // NOSONAR: intentional SSRF blocklist
+        '127.0.0.0/8', // NOSONAR: intentional SSRF blocklist
+        '169.254.0.0/16', // NOSONAR: intentional SSRF blocklist
+        '172.16.0.0/12', // NOSONAR: intentional SSRF blocklist
+        '192.0.0.0/24', // NOSONAR: intentional SSRF blocklist
+        '192.0.2.0/24', // NOSONAR: intentional SSRF blocklist
+        '192.168.0.0/16', // NOSONAR: intentional SSRF blocklist
+        '198.18.0.0/15', // NOSONAR: intentional SSRF blocklist
+        '198.51.100.0/24', // NOSONAR: intentional SSRF blocklist
+        '203.0.113.0/24', // NOSONAR: intentional SSRF blocklist
+        '224.0.0.0/4', // NOSONAR: intentional SSRF blocklist
+        '240.0.0.0/4', // NOSONAR: intentional SSRF blocklist
+        '::/128', // NOSONAR: intentional SSRF blocklist
+        '::1/128', // NOSONAR: intentional SSRF blocklist
+        '64:ff9b::/96', // NOSONAR: intentional SSRF blocklist
+        '64:ff9b:1::/48', // NOSONAR: intentional SSRF blocklist
+        '100::/64', // NOSONAR: intentional SSRF blocklist
+        '2001::/32', // NOSONAR: intentional SSRF blocklist
+        '2001:10::/28', // NOSONAR: intentional SSRF blocklist
+        '2001:20::/28', // NOSONAR: intentional SSRF blocklist
+        '2002::/16', // NOSONAR: intentional SSRF blocklist
+        'fc00::/7', // NOSONAR: intentional SSRF blocklist
+        'fe80::/10', // NOSONAR: intentional SSRF blocklist
+        'ff00::/8', // NOSONAR: intentional SSRF blocklist
+        '2001:db8::/32', // NOSONAR: intentional SSRF blocklist
     ];
 
     private const array BLOCKED_HOST_SUFFIXES = ['localhost', '.localhost', '.local', '.internal', '.home.arpa'];
@@ -68,7 +75,9 @@ final class SsrfGuard
             throw new SsrfException('SSRF guard: malformed URL.');
         }
 
-        $scheme = strtolower(is_string($parts['scheme'] ?? null) ? $parts['scheme'] : '');
+        /** @var mixed $schemeValue */
+        $schemeValue = $parts['scheme'] ?? null;
+        $scheme = is_string($schemeValue) ? strtolower($schemeValue) : '';
 
         if (!in_array($scheme, self::ALLOWED_SCHEMES, true)) {
             throw new SsrfException('SSRF guard: only http and https URLs are allowed.');
@@ -149,10 +158,14 @@ final class SsrfGuard
 
         $packed = @inet_pton($ip);
 
-        if ($packed !== false && strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
-            $mapped = @inet_ntop(substr($packed, 12));
+        if ($packed !== false && strlen($packed) === 16) {
+            $prefix = substr($packed, 0, 12);
 
-            return $mapped !== false && self::isPublicIp($mapped);
+            if ($prefix === "\0\0\0\0\0\0\0\0\0\0\xff\xff" || $prefix === str_repeat("\0", 12)) {
+                $embedded = @inet_ntop(substr($packed, 12));
+
+                return $embedded !== false && self::isPublicIp($embedded);
+            }
         }
 
         if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
@@ -174,7 +187,11 @@ final class SsrfGuard
     private function resolve(string $host): array
     {
         if ($this->resolver instanceof Closure) {
-            $resolved = ($this->resolver)($host);
+            try {
+                $resolved = ($this->resolver)($host);
+            } catch (\Throwable $exception) {
+                throw new SsrfException('SSRF guard: host resolution failed: ' . $exception->getMessage(), 0, $exception);
+            }
 
             return array_values(array_filter(
                 $resolved,
@@ -187,6 +204,7 @@ final class SsrfGuard
 
         if (is_array($records)) {
             foreach ($records as $record) {
+                /** @var mixed $ip */
                 $ip = $record['ip'] ?? $record['ipv6'] ?? null;
 
                 if (is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP) !== false) {

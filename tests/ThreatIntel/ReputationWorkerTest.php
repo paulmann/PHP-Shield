@@ -88,9 +88,9 @@ class ReputationWorkerTest extends TestCase
         $queue->push('203.0.113.3');
 
         $transport = (new FakeTransport())
-            ->respond(200, $this->payload(10))
-            ->respond(200, $this->payload(10))
-            ->respond(200, $this->payload(10));
+            ->respond(200, $this->payload(10, '203.0.113.1'))
+            ->respond(200, $this->payload(10, '203.0.113.2'))
+            ->respond(200, $this->payload(10, '203.0.113.3'));
 
         $stats = (new ReputationWorker($queue, $this->checker($transport, $queue), 50, 1, 300))->drain();
 
@@ -144,11 +144,11 @@ class ReputationWorkerTest extends TestCase
         );
     }
 
-    private function payload(int $score): string
+    private function payload(int $score, string $ip = '203.0.113.5'): string
     {
         return (string) json_encode([
             'data' => [
-                'ipAddress' => '203.0.113.5',
+                'ipAddress' => $ip,
                 'isWhitelisted' => false,
                 'abuseConfidenceScore' => $score,
                 'countryCode' => 'RU',

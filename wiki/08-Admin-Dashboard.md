@@ -1,4 +1,5 @@
 # Admin dashboard
+**English** · [Русский](08-Admin-Dashboard.ru.md) · [Deutsch](08-Admin-Dashboard.de.md) · [Español](08-Admin-Dashboard.es.md) · [中文](08-Admin-Dashboard.zh.md) · [हिन्दी](08-Admin-Dashboard.hi.md)
 
 `public/admin/index.php` is a single-file dashboard over the same state API the application uses.
 

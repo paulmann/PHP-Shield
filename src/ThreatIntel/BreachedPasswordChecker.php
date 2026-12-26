@@ -30,7 +30,7 @@ final class BreachedPasswordChecker
             return false;
         }
 
-        $hash = $password |> sha1(...) |> strtoupper(...);
+        $hash = strtoupper(sha1($password)); // NOSONAR: the HIBP k-anonymity API requires SHA-1 prefixes by protocol
         $prefix = substr($hash, 0, 5);
         $suffix = substr($hash, 5);
         $body = $this->rangeBody($prefix);
@@ -70,11 +70,12 @@ final class BreachedPasswordChecker
     {
         $cacheKey = 'pwned:' . $prefix;
 
-        if ($this->cache instanceof ReputationCacheInterface) {
+        if ($this->cache !== null) {
             try {
+                /** @var mixed $cached */
                 $cached = $this->cache->get($cacheKey);
 
-                if (is_string($cached)) {
+                if (is_string($cached) && $cached !== '') {
                     return $cached;
                 }
             } catch (Throwable) {
@@ -97,7 +98,11 @@ final class BreachedPasswordChecker
 
         $body = $response['body'];
 
-        if ($this->cache instanceof ReputationCacheInterface) {
+        if (!self::isValidRangeBody($body)) {
+            return null;
+        }
+
+        if ($this->cache !== null) {
             try {
                 $this->cache->set($cacheKey, $body, max(1, $this->cacheTtl));
             } catch (Throwable) {
@@ -105,5 +110,36 @@ final class BreachedPasswordChecker
         }
 
         return $body;
+    }
+
+    private static function isValidRangeBody(string $body): bool
+    {
+        if (trim($body) === '') {
+            return false;
+        }
+
+        $lines = preg_split('/\r\n|\r|\n/', $body);
+
+        if (!is_array($lines)) {
+            return false;
+        }
+
+        $valid = 0;
+
+        foreach ($lines as $line) {
+            $line = trim($line);
+
+            if ($line === '') {
+                continue;
+            }
+
+            if (preg_match('/^[0-9A-Fa-f]{35}:\d+$/', $line) !== 1) {
+                return false;
+            }
+
+            $valid++;
+        }
+
+        return $valid > 0;
     }
 }

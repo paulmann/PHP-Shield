@@ -23,7 +23,7 @@ use Iya\Infrastructure\Log\Logger;
 
 final class DbBlockStore implements BlockStoreInterface, FailedAttemptStoreInterface, MaintenanceStoreInterface
 {
-    private const SEVERITIES = ['low', 'medium', 'high', 'critical'];
+    private const array SEVERITIES = ['low', 'medium', 'high', 'critical'];
 
     public function __construct(
         private readonly Db $db,
@@ -53,9 +53,22 @@ final class DbBlockStore implements BlockStoreInterface, FailedAttemptStoreInter
             return true;
         }
 
-        $timestamp = strtotime($until);
+        $timestamp = self::utcTimestamp($until);
 
-        return $timestamp !== false && $timestamp > time();
+        return $timestamp !== null && $timestamp > time();
+    }
+
+    private static function utcTimestamp(string $value): ?int
+    {
+        $trimmed = trim($value);
+
+        if ($trimmed === '') {
+            return null;
+        }
+
+        $timestamp = strtotime($trimmed . ' UTC');
+
+        return $timestamp === false ? null : $timestamp;
     }
 
     public function isPermanentlyBlocked(string $ip): bool
@@ -69,19 +82,7 @@ final class DbBlockStore implements BlockStoreInterface, FailedAttemptStoreInter
             [$ip, 'permanent'],
         );
 
-        if ($row === null) {
-            return false;
-        }
-
-        $until = (string) ($row['blocked_until'] ?? '');
-
-        if ($until === '') {
-            return true;
-        }
-
-        $timestamp = strtotime($until);
-
-        return $timestamp !== false && $timestamp > time();
+        return $row !== null;
     }
 
     public function block(
@@ -98,7 +99,13 @@ final class DbBlockStore implements BlockStoreInterface, FailedAttemptStoreInter
         $kind = $type === 'permanent' ? 'permanent' : 'temporary';
         $severity = in_array($severity, self::SEVERITIES, true) ? $severity : 'medium';
         $now = gmdate('Y-m-d H:i:s');
-        $until = $kind === 'permanent' || $durationSeconds === null || $durationSeconds <= 0
+        $durationSeconds ??= 3600;
+
+        if ($kind === 'temporary' && $durationSeconds <= 0) {
+            $durationSeconds = 3600;
+        }
+
+        $until = $kind === 'permanent'
             ? null
             : gmdate('Y-m-d H:i:s', time() + $durationSeconds);
 
@@ -132,7 +139,12 @@ final class DbBlockStore implements BlockStoreInterface, FailedAttemptStoreInter
     public function getActiveBlocks(int $limit = 100): array
     {
         return $this->db->fetchAll(
-            'SELECT * FROM security_ip_blocks ORDER BY id DESC LIMIT ' . max(1, min(500, $limit)),
+            "SELECT id, ip AS ip_address, kind AS block_type, reason, severity,
+                    blocked_until AS expires_at, created_at, updated_at
+             FROM security_ip_blocks
+             WHERE kind = 'permanent' OR blocked_until IS NULL OR blocked_until > ?
+             ORDER BY id DESC LIMIT " . max(1, min(500, $limit)),
+            [gmdate('Y-m-d H:i:s')],
         );
     }
 
@@ -149,11 +161,17 @@ final class DbBlockStore implements BlockStoreInterface, FailedAttemptStoreInter
         $patterns = null;
 
         if ($context !== []) {
-            $encoded = json_encode(
-                $context,
-                JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR,
-            );
-            $patterns = is_string($encoded) ? mb_substr($encoded, 0, 2000) : null;
+            $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR;
+            $encoded = json_encode($context, $flags);
+
+            if (is_string($encoded) && strlen($encoded) > 2000) {
+                $encoded = json_encode(
+                    ['_truncated' => true, 'preview' => mb_substr($encoded, 0, 1800)],
+                    $flags
+                );
+            }
+
+            $patterns = is_string($encoded) ? $encoded : null;
         }
 
         $this->db->insert('security_incidents', [
@@ -239,6 +257,7 @@ final class DbBlockStore implements BlockStoreInterface, FailedAttemptStoreInter
                 'DELETE FROM security_failed_attempts WHERE last_attempt_at < ?',
                 [$attemptCutoff],
             ),
+            'admin_logins' => 0,
         ];
     }
 
@@ -248,7 +267,7 @@ final class DbBlockStore implements BlockStoreInterface, FailedAttemptStoreInter
 
         return [
             'active_blocks' => (int) $this->db->fetchColumn(
-                'SELECT COUNT(*) FROM security_ip_blocks WHERE kind = ? OR blocked_until > ?',
+                'SELECT COUNT(*) FROM security_ip_blocks WHERE kind = ? OR blocked_until IS NULL OR blocked_until > ?',
                 ['permanent', $now],
             ),
             'permanent_blocks' => (int) $this->db->fetchColumn(

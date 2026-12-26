@@ -14,8 +14,9 @@ namespace Deynekin\PhpShield\Storage;
 interface AdminLoginStoreInterface
 {
     /**
-     * Record one failed admin login and return the failure count in the
-     * current window. A previous expired lockout starts a fresh window.
+     * Record one failed admin login and return the post-increment failure
+     * count in the current window. A previous expired lockout starts a fresh
+     * window.
      */
     public function recordAdminLoginFailure(string $key, int $windowSeconds): int;
 
@@ -24,7 +25,14 @@ interface AdminLoginStoreInterface
      */
     public function adminLoginLockoutRemaining(string $key): int;
 
+    /**
+     * Lock the key for the given number of seconds. Must also create the row
+     * when the key has not been recorded yet.
+     */
     public function lockAdminLogin(string $key, int $lockoutSeconds): void;
 
+    /**
+     * Clear both the failure counter and any active lockout for the key.
+     */
     public function clearAdminLoginFailures(string $key): void;
 }

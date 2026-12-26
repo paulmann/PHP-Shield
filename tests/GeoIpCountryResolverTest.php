@@ -29,6 +29,34 @@ class GeoIpCountryResolverTest extends TestCase
         }
     }
 
+    public function testAcceptsBomAndMappedIpv6Ranges(): void
+    {
+        $path = sys_get_temp_dir() . '/php-shield-geoip-bom-' . bin2hex(random_bytes(4)) . '.csv';
+        file_put_contents($path, "\xEF\xBB\xBFCIDR,Country\n::ffff:203.0.113.0/120,RU\n");
+
+        try {
+            $resolver = new CsvCountryResolver($path);
+
+            $this->assertSame('RU', $resolver->country('203.0.113.42'));
+            $this->assertSame('RU', $resolver->country('::ffff:203.0.113.42'));
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    public function testRejectsOverlappingRangesWithConflictingCountries(): void
+    {
+        $path = sys_get_temp_dir() . '/php-shield-geoip-overlap-' . bin2hex(random_bytes(4)) . '.csv';
+        file_put_contents($path, "network,country\n10.0.0.0/8,RU\n10.1.0.0/16,US\n");
+
+        try {
+            $this->expectException(ConfigurationException::class);
+            new CsvCountryResolver($path);
+        } finally {
+            @unlink($path);
+        }
+    }
+
     public function testRejectsInvalidDatabaseRows(): void
     {
         $path = sys_get_temp_dir() . '/php-shield-geoip-bad-' . bin2hex(random_bytes(4)) . '.csv';

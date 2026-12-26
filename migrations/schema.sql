@@ -5,8 +5,9 @@
 -- 'auto_migrate' => false so no DDL runs on the request path.
 --
 -- Keep this file in sync with src/Storage/MysqlBlockStore.php,
--- src/RateLimiting/DatabaseRateLimiter.php and
--- src/ThreatIntel/MysqlReputationCache.php.
+-- src/RateLimiting/DatabaseRateLimiter.php,
+-- src/ThreatIntel/MysqlReputationCache.php and
+-- src/ThreatIntel/MysqlReputationQueue.php.
 
 CREATE TABLE IF NOT EXISTS php_shield_ip_blocks (
     ip_address VARCHAR(45) NOT NULL PRIMARY KEY,
@@ -83,6 +84,16 @@ CREATE TABLE IF NOT EXISTS php_shield_ip_reputation (
     KEY idx_expires (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Queue of addresses waiting for an asynchronous reputation lookup.
+CREATE TABLE IF NOT EXISTS php_shield_reputation_queue (
+    ip_address VARCHAR(45) NOT NULL PRIMARY KEY,
+    requested_at DATETIME NOT NULL,
+    attempts INT UNSIGNED NOT NULL DEFAULT 0,
+    last_error VARCHAR(255) NULL,
+    next_attempt_at DATETIME NOT NULL,
+    KEY idx_next_attempt (next_attempt_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Upgrade path from 1.x (blocks table without severity):
 --   ALTER TABLE php_shield_ip_blocks
 --       ADD COLUMN severity ENUM('low','medium','high','critical') NOT NULL DEFAULT 'medium'
@@ -104,3 +115,5 @@ CREATE TABLE IF NOT EXISTS php_shield_ip_reputation (
 --   DELETE FROM php_shield_failed_attempts WHERE last_attempt_at < DATE_SUB(NOW(), INTERVAL 1 DAY);
 --   DELETE FROM php_shield_admin_login_attempts WHERE last_failure_at < DATE_SUB(NOW(), INTERVAL 1 DAY) AND (locked_until IS NULL OR locked_until < NOW());
 --   DELETE FROM php_shield_ip_reputation WHERE expires_at <= NOW();
+--   DELETE FROM php_shield_reputation_queue WHERE requested_at < DATE_SUB(NOW(), INTERVAL 30 DAY);
+--   DELETE FROM php_shield_totp_counters WHERE updated_at < DATE_SUB(NOW(), INTERVAL 90 DAY);

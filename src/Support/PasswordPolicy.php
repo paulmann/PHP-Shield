@@ -40,13 +40,7 @@ final class PasswordPolicy
             $problems[] = "Password must not be longer than {$this->maxLength} characters.";
         }
 
-        $classes = 0;
-        $classes += preg_match('/[a-z]/', $password) === 1 ? 1 : 0;
-        $classes += preg_match('/[A-Z]/', $password) === 1 ? 1 : 0;
-        $classes += preg_match('/\d/', $password) === 1 ? 1 : 0;
-        $classes += preg_match('/[^A-Za-z0-9]/', $password) === 1 ? 1 : 0;
-
-        if ($classes < 3) {
+        if (self::characterClasses($password) < 3) {
             $problems[] = 'Password must contain at least three of: lowercase, uppercase, digits, symbols.';
         }
 
@@ -54,15 +48,55 @@ final class PasswordPolicy
             $problems[] = 'Password is too common.';
         }
 
-        if (is_string($username) && strlen($username) >= 3 && stripos($password, $username) !== false) {
+        if (is_string($username) && self::containsUsername($password, $username)) {
             $problems[] = 'Password must not contain the username.';
         }
 
-        if (preg_match('/(.)\1{3,}/', $password) === 1) {
+        $repeatPattern = mb_check_encoding($password, 'UTF-8') ? '/(.)\1{3,}/us' : '/(.)\1{3,}/s';
+
+        if (preg_match($repeatPattern, $password) === 1) {
             $problems[] = 'Password contains a long run of repeated characters.';
         }
 
         return $problems;
+    }
+
+    private static function characterClasses(string $password): int
+    {
+        if (!mb_check_encoding($password, 'UTF-8')) {
+            $classes = 0;
+            $classes += preg_match('/[a-z]/', $password) === 1 ? 1 : 0;
+            $classes += preg_match('/[A-Z]/', $password) === 1 ? 1 : 0;
+            $classes += preg_match('/\d/', $password) === 1 ? 1 : 0;
+            $classes += preg_match('/[^A-Za-z0-9]/', $password) === 1 ? 1 : 0;
+
+            return $classes;
+        }
+
+        $classes = 0;
+        $classes += preg_match('/\p{Ll}/u', $password) === 1 ? 1 : 0;
+        $classes += preg_match('/\p{Lu}/u', $password) === 1 ? 1 : 0;
+        $classes += preg_match('/\p{Nd}/u', $password) === 1 ? 1 : 0;
+        $classes += preg_match('/[^\p{L}\p{N}]/u', $password) === 1 ? 1 : 0;
+
+        return $classes;
+    }
+
+    private static function containsUsername(string $password, string $username): bool
+    {
+        $usernameLength = mb_check_encoding($username, 'UTF-8')
+            ? mb_strlen($username, 'UTF-8')
+            : strlen($username);
+
+        if ($usernameLength < 3) {
+            return false;
+        }
+
+        if (mb_check_encoding($password, 'UTF-8') && mb_check_encoding($username, 'UTF-8')) {
+            return mb_stripos($password, $username, 0, 'UTF-8') !== false;
+        }
+
+        return stripos($password, $username) !== false;
     }
 
     public function isAcceptable(string $password, ?string $username = null): bool
@@ -76,11 +110,7 @@ final class PasswordPolicy
     public function score(string $password): int
     {
         $length = mb_strlen($password, 'UTF-8');
-        $classes = 0;
-        $classes += preg_match('/[a-z]/', $password) === 1 ? 1 : 0;
-        $classes += preg_match('/[A-Z]/', $password) === 1 ? 1 : 0;
-        $classes += preg_match('/\d/', $password) === 1 ? 1 : 0;
-        $classes += preg_match('/[^A-Za-z0-9]/', $password) === 1 ? 1 : 0;
+        $classes = self::characterClasses($password);
 
         $score = 0;
         $score += $length >= 8 ? 1 : 0;

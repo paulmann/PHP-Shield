@@ -15,9 +15,9 @@ use Deynekin\PhpShield\Exception\ThreatIntelException;
  */
 final class AbuseIpDbProvider implements ReputationProviderInterface
 {
-    public const COM_BASE_URL = 'https://api.abuseipdb.com/api/v2';
+    public const string COM_BASE_URL = 'https://api.abuseipdb.com/api/v2';
 
-    public const RU_BASE_URL = 'https://abuseipdb.ru/api/v2';
+    public const string RU_BASE_URL = 'https://abuseipdb.ru/api/v2';
 
     public function __construct(
         private readonly HttpTransportInterface $transport,
@@ -47,11 +47,13 @@ final class AbuseIpDbProvider implements ReputationProviderInterface
         return new self($transport, $apiKey, self::RU_BASE_URL, 'abuseipdb.ru', $maxAgeDays, $timeout);
     }
 
+    #[\Override]
     public function name(): string
     {
         return $this->providerName;
     }
 
+    #[\Override]
     public function lookup(string $ip): ?IpReputation
     {
         if ($this->apiKey === '') {
@@ -69,7 +71,7 @@ final class AbuseIpDbProvider implements ReputationProviderInterface
         );
 
         return match (true) {
-            $response['status'] === 200 => $this->parse($response['body']),
+            $response['status'] === 200 => $this->parse($response['body'], $ip),
             in_array($response['status'], [401, 403], true) => throw ThreatIntelException::authenticationFailed(
                 $this->providerName
             ),
@@ -100,11 +102,27 @@ final class AbuseIpDbProvider implements ReputationProviderInterface
             return false;
         }
 
+        $packed = @inet_pton($ip);
+
+        if ($packed === false) {
+            return false;
+        }
+
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
+            $mapped = @inet_ntop(substr($packed, 12));
+
+            if ($mapped === false) {
+                return false;
+            }
+
+            $ip = $mapped;
+        }
+
         // Private, reserved and loopback addresses carry no public reputation.
         return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
     }
 
-    private function parse(string $body): ?IpReputation
+    private function parse(string $body, string $requestedIp): ?IpReputation
     {
         $decoded = json_decode($body, true);
 
@@ -118,7 +136,34 @@ final class AbuseIpDbProvider implements ReputationProviderInterface
             return null;
         }
 
+        $echoedIp = $data['ipAddress'] ?? null;
+
+        if (!is_string($echoedIp) || $echoedIp === '') {
+            return null;
+        }
+
+        if (self::canonicalIp($echoedIp) !== self::canonicalIp($requestedIp)) {
+            return null;
+        }
+
         return IpReputation::fromApiData($data, $this->providerName, time());
+    }
+
+    private static function canonicalIp(string $ip): ?string
+    {
+        $packed = @inet_pton($ip);
+
+        if ($packed === false) {
+            return null;
+        }
+
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
+            $packed = substr($packed, 12);
+        }
+
+        $canonical = @inet_ntop($packed);
+
+        return $canonical !== false ? $canonical : null;
     }
 
     /**
@@ -126,24 +171,30 @@ final class AbuseIpDbProvider implements ReputationProviderInterface
      */
     private function retryAfter(array $headers): int
     {
-        $retryAfter = $headers['retry-after'] ?? null;
+        $normalized = [];
+
+        foreach ($headers as $name => $value) {
+            $normalized[strtolower($name)] = $value;
+        }
+
+        $retryAfter = $normalized['retry-after'] ?? null;
 
         if (is_string($retryAfter) && preg_match('/^\d+$/', $retryAfter) === 1) {
-            return (int) $retryAfter;
+            return max(1, (int) $retryAfter);
         }
 
         if (is_string($retryAfter) && $retryAfter !== '') {
             $timestamp = strtotime($retryAfter);
 
             if ($timestamp !== false) {
-                return max(0, $timestamp - time());
+                return max(1, $timestamp - time());
             }
         }
 
-        $reset = $headers['x-ratelimit-reset'] ?? null;
+        $reset = $normalized['x-ratelimit-reset'] ?? null;
 
         if (is_string($reset) && preg_match('/^\d+$/', $reset) === 1) {
-            return max(0, (int) $reset - time());
+            return max(1, (int) $reset - time());
         }
 
         return 60;

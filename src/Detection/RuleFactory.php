@@ -12,7 +12,7 @@ class RuleFactory
     /**
      * @var array<string, class-string<AbstractRule>>
      */
-    private const RULE_MAP = [
+    private const array RULE_MAP = [
         'sql_injection' => SqlInjectionRule::class,
         'xss' => XssRule::class,
         'command_injection' => CommandInjectionRule::class,
@@ -40,9 +40,7 @@ class RuleFactory
      * Register a custom rule without forking the library.
      *
      * The class must extend AbstractRule so it accepts the per-rule
-     * configuration array.
-     *
-     * @param class-string<AbstractRule> $class
+     * configuration array. The class name is validated at runtime.
      */
     public static function register(string $name, string $class): void
     {
@@ -60,6 +58,10 @@ class RuleFactory
             throw new ConfigurationException("Rule class '{$class}' must extend " . AbstractRule::class . '.');
         }
 
+        if ((new \ReflectionClass($class))->isAbstract()) {
+            throw new ConfigurationException("Rule class '{$class}' must not be abstract.");
+        }
+
         self::$extraRules[$name] = $class;
     }
 
@@ -71,6 +73,10 @@ class RuleFactory
     {
         $cfg = Config::fromArray($config);
         $map = self::ruleMap();
+
+        if ($cfg->has('enabled_rules') && $cfg->raw('enabled_rules') === null) {
+            throw new ConfigurationException("Configuration key 'enabled_rules' must be an array of strings.");
+        }
 
         $enabled = $cfg->has('enabled_rules') ? $cfg->stringList('enabled_rules') : array_keys($map);
         $ruleConfig = $cfg->mapOfMaps('rules');
@@ -85,7 +91,7 @@ class RuleFactory
             }
 
             $class = $map[$name];
-            $rules[] = new $class($ruleConfig[$name] ?? []);
+            $rules[] = (new \ReflectionClass($class))->newInstance($ruleConfig[$name] ?? []);
         }
 
         return $rules;
@@ -96,7 +102,13 @@ class RuleFactory
      */
     public static function ruleMap(): array
     {
-        return self::RULE_MAP + self::$extraRules;
+        $map = self::RULE_MAP;
+
+        foreach (self::$extraRules as $name => $class) {
+            $map[$name] = $class;
+        }
+
+        return $map;
     }
 
     /**

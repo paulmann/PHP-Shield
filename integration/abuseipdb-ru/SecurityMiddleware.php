@@ -29,8 +29,8 @@ use Iya\Infrastructure\Log\Logger;
 
 final class SecurityMiddleware extends ShieldMiddleware
 {
-    /** Kept for call sites that still reference the old constant. */
-    public const SEVERITY_INFO = 'info';
+    /** Kept for call sites that still reference the old constant; maps to the lowest known severity. */
+    public const SEVERITY_INFO = 'low';
 
     public function __construct(Db $db, ?Logger $logger = null, array $config = [])
     {

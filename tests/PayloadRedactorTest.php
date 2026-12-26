@@ -23,20 +23,24 @@ class PayloadRedactorTest extends TestCase
 
         $result = PayloadRedactor::redact($input);
 
+        $nested = $result['nested'] ?? null;
+        $this->assertIsArray($nested);
         $this->assertSame('alice', $result['username']);
         $this->assertSame('[REDACTED]', $result['password']);
         $this->assertSame('[REDACTED]', $result['api_token']);
-        $this->assertSame('[REDACTED]', $result['nested']['credit_card']);
-        $this->assertSame('hello', $result['nested']['comment']);
+        $this->assertSame('[REDACTED]', $nested['credit_card'] ?? null);
+        $this->assertSame('hello', $nested['comment'] ?? null);
     }
 
     public function testTruncatesLongStrings(): void
     {
         $long = str_repeat('a', 300);
         $result = PayloadRedactor::redact(['body' => $long]);
+        $body = $result['body'] ?? null;
+        $this->assertIsString($body);
 
-        $this->assertStringEndsWith('...[truncated]', $result['body']);
-        $this->assertLessThan(250, strlen($result['body']));
+        $this->assertStringEndsWith('...[truncated]', $body);
+        $this->assertLessThan(250, strlen($body));
     }
 
     public function testStopsAtMaximumDepth(): void
@@ -107,9 +111,11 @@ class PayloadRedactorTest extends TestCase
     {
         $long = str_repeat('a', 500) . '...[truncated]';
         $result = PayloadRedactor::redact(['body' => $long]);
+        $body = $result['body'] ?? null;
+        $this->assertIsString($body);
 
-        $this->assertStringEndsWith('...[truncated]', $result['body']);
-        $this->assertLessThan(250, strlen($result['body']));
+        $this->assertStringEndsWith('...[truncated]', $body);
+        $this->assertLessThan(250, strlen($body));
     }
 
     public function testCapsArrayItems(): void

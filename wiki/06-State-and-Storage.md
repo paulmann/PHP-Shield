@@ -1,4 +1,5 @@
 # State and storage
+**English** · [Русский](06-State-and-Storage.ru.md) · [Deutsch](06-State-and-Storage.de.md) · [Español](06-State-and-Storage.es.md) · [中文](06-State-and-Storage.zh.md) · [हिन्दी](06-State-and-Storage.hi.md)
 
 `Middleware\SecurityMiddleware` owns state and nothing else: blocks, the incident journal,
 failed-attempt counters, cleanup and statistics. It never scans a payload — that is the decision

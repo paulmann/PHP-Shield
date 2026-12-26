@@ -12,7 +12,7 @@ namespace Deynekin\PhpShield\ThreatIntel;
 final class ArrayReputationQueue implements ReputationQueueInterface
 {
     /**
-     * @var array<string, array{attempts: int, dueAt: int}>
+     * @var array<string, array{attempts: int, dueAt: int, lastError: string}>
      */
     private array $entries = [];
 
@@ -20,6 +20,7 @@ final class ArrayReputationQueue implements ReputationQueueInterface
     {
     }
 
+    #[\Override]
     public function push(string $ip): void
     {
         if ($ip === '' || isset($this->entries[$ip])) {
@@ -30,34 +31,33 @@ final class ArrayReputationQueue implements ReputationQueueInterface
             return;
         }
 
-        $this->entries[$ip] = ['attempts' => 0, 'dueAt' => time()];
+        $this->entries[$ip] = ['attempts' => 0, 'dueAt' => time(), 'lastError' => ''];
     }
 
+    #[\Override]
     public function claim(int $limit): array
     {
         $due = [];
         $now = time();
 
         foreach ($this->entries as $ip => $entry) {
-            if ($entry['dueAt'] > $now) {
-                continue;
-            }
-
-            $due[] = $ip;
-
-            if (count($due) >= max(1, $limit)) {
-                break;
+            if ($entry['dueAt'] <= $now) {
+                $due[$ip] = $entry['dueAt'];
             }
         }
 
-        return $due;
+        asort($due);
+
+        return array_slice(array_keys($due), 0, max(1, $limit));
     }
 
+    #[\Override]
     public function complete(string $ip): void
     {
         unset($this->entries[$ip]);
     }
 
+    #[\Override]
     public function fail(string $ip, string $error, int $retryAfterSeconds = 300): void
     {
         if (!isset($this->entries[$ip])) {
@@ -67,9 +67,11 @@ final class ArrayReputationQueue implements ReputationQueueInterface
         $this->entries[$ip] = [
             'attempts' => $this->entries[$ip]['attempts'] + 1,
             'dueAt' => time() + max(1, $retryAfterSeconds),
+            'lastError' => mb_substr($error, 0, 255),
         ];
     }
 
+    #[\Override]
     public function size(): int
     {
         return count($this->entries);

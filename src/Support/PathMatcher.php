@@ -18,11 +18,17 @@ final class PathMatcher
     private readonly array $patterns;
 
     /**
+     * @var list<string>
+     */
+    private readonly array $regexes;
+
+    /**
      * @param list<string> $patterns
      */
     public function __construct(array $patterns = [])
     {
         $clean = [];
+        $regexes = [];
 
         foreach ($patterns as $pattern) {
             $pattern = trim($pattern);
@@ -31,10 +37,13 @@ final class PathMatcher
                 continue;
             }
 
-            $clean[] = self::normalizePattern($pattern);
+            $normalized = self::normalizePattern($pattern);
+            $clean[] = $normalized;
+            $regexes[] = '#^' . str_replace('\*', '.*', preg_quote($normalized, '#')) . '$#D';
         }
 
         $this->patterns = $clean;
+        $this->regexes = $regexes;
     }
 
     public function isEmpty(): bool
@@ -63,15 +72,22 @@ final class PathMatcher
             return false;
         }
 
-        foreach ($this->patterns as $pattern) {
-            $regex = '#^' . str_replace('\*', '.*', preg_quote($pattern, '#')) . '$#';
-
-            if (preg_match($regex, $path) === 1) {
+        foreach ($this->regexes as $regex) {
+            if (self::matchesRegex($regex, $path)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private static function matchesRegex(string $regex, string $path): bool
+    {
+        if ($regex === '') {
+            return false;
+        }
+
+        return preg_match($regex, $path) === 1;
     }
 
     /**
@@ -98,18 +114,22 @@ final class PathMatcher
     {
         $path = parse_url($requestUri, PHP_URL_PATH);
 
+        if ($path === false) {
+            return '';
+        }
+
         if (!is_string($path) || $path === '') {
             return '/';
         }
 
-        return self::normalizePath($path);
+        $path = self::normalizePath($path);
+
+        return self::isCanonicalPath($path) ? $path : '';
     }
 
     private static function normalizePath(string $path): string
     {
-        $path = '/' . ltrim($path, '/');
-
-        return $path === '//' ? '/' : $path;
+        return '/' . ltrim($path, '/');
     }
 
     private static function normalizePattern(string $pattern): string

@@ -17,6 +17,7 @@ final class ArrayReputationCache implements ReputationCacheInterface
      */
     private array $entries = [];
 
+    #[\Override]
     public function get(string $key): mixed
     {
         $entry = $this->entries[$key] ?? null;
@@ -34,11 +35,22 @@ final class ArrayReputationCache implements ReputationCacheInterface
         return $entry['value'];
     }
 
+    #[\Override]
     public function set(string $key, mixed $value, int $ttlSeconds): void
     {
+        $now = time();
+
+        if (count($this->entries) > 1024) {
+            foreach ($this->entries as $entryKey => $entry) {
+                if ($entry['expiresAt'] <= $now) {
+                    unset($this->entries[$entryKey]);
+                }
+            }
+        }
+
         $this->entries[$key] = [
             'value' => $value,
-            'expiresAt' => time() + max(1, $ttlSeconds),
+            'expiresAt' => $now + max(1, $ttlSeconds),
         ];
     }
 }

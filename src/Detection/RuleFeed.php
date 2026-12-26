@@ -61,7 +61,7 @@ final class RuleFeed
             $cfg->nestedString('rule_feed.cache_file', ''),
             $cfg->nestedString('rule_feed.public_key', ''),
             max(1, min(1000, $cfg->nestedInt('rule_feed.max_rules', 200))),
-            max(1, $cfg->nestedInt('rule_feed.timeout', 2)),
+            max(0.1, $cfg->nestedFloat('rule_feed.timeout', 2.0)),
             $transport ?? new CurlTransport()
         );
     }
@@ -91,12 +91,15 @@ final class RuleFeed
             throw new ConfigurationException('Rule feed cache file could not be created.');
         }
 
-        if (@file_put_contents($temporary, $response['body'], LOCK_EX) === false || !@rename($temporary, $this->cacheFile)) {
+        $written = @file_put_contents($temporary, $response['body'], LOCK_EX);
+
+        if ($written === false || $written !== strlen($response['body']) || !@rename($temporary, $this->cacheFile)) {
             @unlink($temporary);
             throw new ConfigurationException('Rule feed cache file could not be written.');
         }
 
         @chmod($this->cacheFile, 0640);
+        self::$ruleCache = [];
 
         return count($rules);
     }
@@ -111,7 +114,9 @@ final class RuleFeed
         }
 
         $stat = @stat($this->cacheFile);
-        $cacheKey = (realpath($this->cacheFile) ?: $this->cacheFile) . ':' . (is_array($stat) ? $stat['mtime'] . ':' . $stat['size'] : '');
+        $resolved = realpath($this->cacheFile);
+        $cacheKey = ($resolved !== false ? $resolved : $this->cacheFile)
+            . ':' . (is_array($stat) ? $stat['mtime'] . ':' . $stat['size'] : '');
 
         if (isset(self::$ruleCache[$cacheKey])) {
             return self::$ruleCache[$cacheKey];
@@ -149,14 +154,24 @@ final class RuleFeed
             throw ThreatIntelException::unavailable('rule feed', 'the sodium extension is required');
         }
 
+        /** @var mixed $envelope */
         $envelope = json_decode($raw, true, 8);
 
-        if (!is_array($envelope) || !is_string($envelope['payload'] ?? null) || !is_string($envelope['signature'] ?? null)) {
+        if (!is_array($envelope)) {
             throw ThreatIntelException::unavailable('rule feed', 'invalid envelope');
         }
 
-        $payload = self::base64UrlDecode($envelope['payload']);
-        $signature = self::base64UrlDecode($envelope['signature']);
+        /** @var mixed $encodedPayload */
+        $encodedPayload = $envelope['payload'] ?? null;
+        /** @var mixed $encodedSignature */
+        $encodedSignature = $envelope['signature'] ?? null;
+
+        if (!is_string($encodedPayload) || !is_string($encodedSignature)) {
+            throw ThreatIntelException::unavailable('rule feed', 'invalid envelope');
+        }
+
+        $payload = self::base64UrlDecode($encodedPayload);
+        $signature = self::base64UrlDecode($encodedSignature);
         $key = base64_decode($this->publicKeyBase64, true);
 
         if ($payload === null || $signature === null || $signature === '' || $key === false || strlen($key) !== 32) {
@@ -171,20 +186,30 @@ final class RuleFeed
             throw ThreatIntelException::unavailable('rule feed', 'signature verification failed');
         }
 
+        /** @var mixed $document */
         $document = json_decode($payload, true, 16);
 
-        if (!is_array($document) || !isset($document['rules']) || !is_array($document['rules'])) {
+        if (!is_array($document)) {
             throw ThreatIntelException::unavailable('rule feed', 'payload has no rules list');
         }
 
-        if (count($document['rules']) > $this->maxRules) {
+        /** @var mixed $ruleList */
+        $ruleList = $document['rules'] ?? null;
+
+        if (!is_array($ruleList)) {
+            throw ThreatIntelException::unavailable('rule feed', 'payload has no rules list');
+        }
+
+        if (count($ruleList) > $this->maxRules) {
             throw ThreatIntelException::unavailable('rule feed', 'payload exceeds max_rules');
         }
 
         $rules = [];
         $seen = [];
 
-        foreach ($document['rules'] as $entry) {
+        foreach (array_keys($ruleList) as $index) {
+            /** @var mixed $entry */
+            $entry = $ruleList[$index] ?? null;
             $rule = DynamicRegexRule::fromArray($entry);
 
             if (isset($seen[$rule->getName()])) {

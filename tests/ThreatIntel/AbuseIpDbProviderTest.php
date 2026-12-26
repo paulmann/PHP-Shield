@@ -14,12 +14,12 @@ class AbuseIpDbProviderTest extends TestCase
     /**
      * Real abuseipdb.com v2 answer for 8.8.8.8 (project sample).
      */
-    private const CHECK_8888 = '{"data":{"ipAddress":"8.8.8.8","isPublic":true,"ipVersion":4,"isWhitelisted":true,'
+    private const string CHECK_8888 = '{"data":{"ipAddress":"8.8.8.8","isPublic":true,"ipVersion":4,"isWhitelisted":true,'
         . '"abuseConfidenceScore":0,"countryCode":"US","usageType":"Content Delivery Network","isp":"Google LLC",'
         . '"domain":"google.com","hostnames":["dns.google"],"isTor":false,"totalReports":67,'
         . '"numDistinctUsers":26,"lastReportedAt":"2026-11-06T18:39:06+00:00"}}';
 
-    private const ERROR_NO_KEY = '{"errors":[{"detail":"Authentication failed. Your API key is either missing, '
+    private const string ERROR_NO_KEY = '{"errors":[{"detail":"Authentication failed. Your API key is either missing, '
         . 'incorrect, or revoked.","status":401}]}';
 
     public function testParsesRealCheckPayload(): void
@@ -40,14 +40,14 @@ class AbuseIpDbProviderTest extends TestCase
 
     public function testSendsKeyHeaderAndQueryParameters(): void
     {
-        $transport = (new FakeTransport())->respond(200, '{"data":{"ipAddress":"203.0.113.9","abuseConfidenceScore":80}}');
+        $transport = (new FakeTransport())->respond(200, '{"data":{"ipAddress":"1.1.1.1","abuseConfidenceScore":80}}');
 
-        AbuseIpDbProvider::ru($transport, 'ru-key', 30)->lookup('203.0.113.9');
+        AbuseIpDbProvider::ru($transport, 'ru-key', 30)->lookup('1.1.1.1');
 
         $request = $transport->requests[0];
 
         $this->assertSame(
-            'https://abuseipdb.ru/api/v2/check?ipAddress=203.0.113.9&maxAgeInDays=30',
+            'https://abuseipdb.ru/api/v2/check?ipAddress=1.1.1.1&maxAgeInDays=30',
             $request['url']
         );
         $this->assertSame('ru-key', $request['headers']['Key']);
@@ -58,7 +58,7 @@ class AbuseIpDbProviderTest extends TestCase
     {
         $transport = (new FakeTransport())->respond(200, '{"data":{}}');
 
-        AbuseIpDbProvider::com($transport, 'key')->lookup('203.0.113.9');
+        AbuseIpDbProvider::com($transport, 'key')->lookup('1.1.1.1');
 
         $this->assertStringStartsWith('https://api.abuseipdb.com/api/v2/check?', $transport->requests[0]['url']);
     }
@@ -92,7 +92,8 @@ class AbuseIpDbProviderTest extends TestCase
     {
         $transport = (new FakeTransport())->respond(422, '{"errors":[{"detail":"bad ip","status":422}]}');
 
-        $this->assertNull(AbuseIpDbProvider::com($transport, 'key')->lookup('203.0.113.9'));
+        $this->assertNull(AbuseIpDbProvider::com($transport, 'key')->lookup('1.1.1.1'));
+        $this->assertCount(1, $transport->requests);
     }
 
     public function testRateLimitCarriesRetryAfter(): void
@@ -100,7 +101,7 @@ class AbuseIpDbProviderTest extends TestCase
         $transport = (new FakeTransport())->respond(429, '{"errors":[]}', ['retry-after' => '120']);
 
         try {
-            AbuseIpDbProvider::com($transport, 'key')->lookup('203.0.113.9');
+            AbuseIpDbProvider::com($transport, 'key')->lookup('1.1.1.1');
             $this->fail('Expected a rate-limit exception');
         } catch (ThreatIntelException $exception) {
             $this->assertSame(120, $exception->getRetryAfter());
@@ -113,7 +114,7 @@ class AbuseIpDbProviderTest extends TestCase
         $transport = (new FakeTransport())->respond(429, '{"errors":[]}', ['x-ratelimit-reset' => $reset]);
 
         try {
-            AbuseIpDbProvider::com($transport, 'key')->lookup('203.0.113.9');
+            AbuseIpDbProvider::com($transport, 'key')->lookup('1.1.1.1');
             $this->fail('Expected a rate-limit exception');
         } catch (ThreatIntelException $exception) {
             $this->assertGreaterThan(200, $exception->getRetryAfter());
@@ -125,7 +126,7 @@ class AbuseIpDbProviderTest extends TestCase
         $transport = (new FakeTransport())->respond(503, 'service unavailable');
 
         $this->expectException(ThreatIntelException::class);
-        AbuseIpDbProvider::com($transport, 'key')->lookup('203.0.113.9');
+        AbuseIpDbProvider::com($transport, 'key')->lookup('1.1.1.1');
     }
 
     public function testBrokenJsonIsUnavailable(): void
@@ -133,7 +134,7 @@ class AbuseIpDbProviderTest extends TestCase
         $transport = (new FakeTransport())->respond(200, '<html>not json</html>');
 
         $this->expectException(ThreatIntelException::class);
-        AbuseIpDbProvider::com($transport, 'key')->lookup('203.0.113.9');
+        AbuseIpDbProvider::com($transport, 'key')->lookup('1.1.1.1');
     }
 
     public function testProviderNameIsReported(): void

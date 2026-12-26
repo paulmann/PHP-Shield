@@ -169,6 +169,7 @@ class ShieldFactory
         $autoMigrate = $cfg->bool('auto_migrate', true);
 
         $maxQueue = max(0, $cfg->nestedInt('ip_reputation.max_queue', 10000));
+        $queue = new MysqlReputationQueue($mysqli, $autoMigrate, $maxQueue);
 
         $checker = new ReputationChecker(
             $providers,
@@ -176,12 +177,12 @@ class ShieldFactory
             $cfg->nestedInt('ip_reputation.cache_ttl', 86400),
             $cfg->nestedInt('ip_reputation.circuit_breaker.failures', 5),
             $cfg->nestedInt('ip_reputation.circuit_breaker.cooldown', 120),
-            new MysqlReputationQueue($mysqli, $autoMigrate, $maxQueue),
+            $queue,
             true
         );
 
         return new ReputationWorker(
-            new MysqlReputationQueue($mysqli, $autoMigrate, $maxQueue),
+            $queue,
             $checker,
             $cfg->nestedInt('ip_reputation.queue_batch', 50),
             $cfg->nestedInt('ip_reputation.per_run', 100),
@@ -208,7 +209,15 @@ class ShieldFactory
 
     private static function isAsync(Config $cfg): bool
     {
-        return strtolower($cfg->nestedString('ip_reputation.mode', 'async')) !== 'sync';
+        $mode = strtolower(trim($cfg->nestedString('ip_reputation.mode', 'async')));
+
+        if ($mode !== 'async' && $mode !== 'sync') {
+            throw new ConfigurationException(
+                "Configuration key 'ip_reputation.mode' must be 'async' or 'sync'; got '{$mode}'."
+            );
+        }
+
+        return $mode === 'async';
     }
 
     private static function reputationQueue(Config $cfg, ?\mysqli $mysqli): ReputationQueueInterface
@@ -232,7 +241,7 @@ class ShieldFactory
         }
 
         $maxAgeDays = $cfg->nestedInt('ip_reputation.max_age_days', 90);
-        $timeout = $cfg->nestedInt('ip_reputation.timeout', 2);
+        $timeout = $cfg->nestedFloat('ip_reputation.timeout', 2.0);
 
         $providers = [];
 
@@ -241,11 +250,24 @@ class ShieldFactory
                 continue;
             }
 
-            $name = $entry['name'] ?? 'abuseipdb.com';
-            $baseUrl = $entry['base_url'] ?? AbuseIpDbProvider::COM_BASE_URL;
-            $apiKey = $entry['api_key'] ?? '';
-            $envName = $entry['api_key_env'] ?? '';
+            /** @var mixed $rawBaseUrl */
+            $rawBaseUrl = $entry['base_url'] ?? null;
+            $baseUrl = is_string($rawBaseUrl) && trim($rawBaseUrl) !== ''
+                ? trim($rawBaseUrl)
+                : AbuseIpDbProvider::COM_BASE_URL;
+            /** @var mixed $rawName */
+            $rawName = $entry['name'] ?? null;
+            $name = is_string($rawName) && trim($rawName) !== '' ? trim($rawName) : null;
 
+            if ($name === null) {
+                $host = parse_url($baseUrl, PHP_URL_HOST);
+                $name = is_string($host) && $host !== '' ? $host : 'abuseipdb.com';
+            }
+
+            /** @var mixed $apiKey */
+            $apiKey = $entry['api_key'] ?? '';
+            /** @var mixed $envName */
+            $envName = $entry['api_key_env'] ?? '';
             $key = is_string($apiKey) ? $apiKey : '';
 
             if ($key === '' && is_string($envName) && $envName !== '') {
@@ -260,10 +282,10 @@ class ShieldFactory
             $providers[] = new AbuseIpDbProvider(
                 $transport,
                 $key,
-                is_string($baseUrl) && $baseUrl !== '' ? $baseUrl : AbuseIpDbProvider::COM_BASE_URL,
-                is_string($name) && $name !== '' ? $name : 'abuseipdb.com',
+                $baseUrl,
+                $name,
                 $maxAgeDays,
-                max(0.5, (float) $timeout)
+                max(0.5, $timeout)
             );
         }
 
@@ -272,9 +294,9 @@ class ShieldFactory
 
     private static function redisPrefix(Config $cfg): string
     {
-        $prefix = $cfg->map('redis')['prefix'] ?? 'phpshield:rl:';
+        $prefix = $cfg->nestedString('redis.prefix', 'phpshield:rl:');
 
-        return is_string($prefix) && $prefix !== '' ? $prefix : 'phpshield:rl:';
+        return $prefix !== '' ? $prefix : 'phpshield:rl:';
     }
 
     private static function connectRedis(Config $cfg): Redis
@@ -285,21 +307,41 @@ class ShieldFactory
             );
         }
 
-        $redisConfig = $cfg->map('redis');
-        $host = $redisConfig['host'] ?? '127.0.0.1';
-        $port = $redisConfig['port'] ?? 6379;
-        $password = $redisConfig['password'] ?? null;
-        $database = $redisConfig['database'] ?? 0;
+        $host = $cfg->nestedString('redis.host', '127.0.0.1');
+        $port = $cfg->nestedInt('redis.port', 6379);
+        $password = $cfg->raw('redis.password');
+        $database = $cfg->nestedInt('redis.database', 0);
 
-        $client = new Redis();
-        $client->connect(is_string($host) ? $host : '127.0.0.1', is_int($port) ? $port : 6379);
-
-        if (is_string($password) && $password !== '') {
-            $client->auth($password);
+        if ($port < 1 || $port > 65535) {
+            throw new ConfigurationException("Configuration key 'redis.port' must be a valid TCP port.");
         }
 
-        if (is_int($database) && $database > 0) {
-            $client->select($database);
+        if ($password !== null && !is_string($password)) {
+            throw new ConfigurationException("Configuration key 'redis.password' must be a string or null.");
+        }
+
+        if ($database < 0) {
+            throw new ConfigurationException("Configuration key 'redis.database' must not be negative.");
+        }
+
+        try {
+            $client = new Redis();
+
+            if (!$client->connect($host, $port, 2.0)) {
+                throw new ConfigurationException('Could not connect to Redis at the configured host and port.');
+            }
+
+            if (is_string($password) && $password !== '' && !$client->auth($password)) {
+                throw new ConfigurationException('Redis authentication failed.');
+            }
+
+            if ($database > 0 && !$client->select($database)) {
+                throw new ConfigurationException('Could not select the configured Redis database.');
+            }
+        } catch (ConfigurationException $exception) {
+            throw $exception;
+        } catch (\Throwable $exception) {
+            throw new ConfigurationException('Redis connection failed: ' . $exception->getMessage());
         }
 
         return $client;

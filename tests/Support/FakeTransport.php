@@ -13,12 +13,12 @@ use Deynekin\PhpShield\ThreatIntel\HttpTransportInterface;
 final class FakeTransport implements HttpTransportInterface
 {
     /**
-     * @var list<array{status: int, body: string, headers: array<string, string>}>
+     * @var list<array{status: int, body: string, headers: array<string, string>}|ThreatIntelException>
      */
     private array $responses = [];
 
     /**
-     * @var list<array{url: string, headers: array<string, string>}>
+     * @var list<array{url: string, headers: array<string, string>, timeout: float}>
      */
     public array $requests = [];
 
@@ -42,14 +42,15 @@ final class FakeTransport implements HttpTransportInterface
 
     public function respondWithException(ThreatIntelException $exception): self
     {
-        $this->responses[] = ['status' => -1, 'body' => $exception->getMessage(), 'headers' => []];
+        $this->responses[] = $exception;
 
         return $this;
     }
 
+    #[\Override]
     public function get(string $url, array $headers, float $timeout): array
     {
-        $this->requests[] = ['url' => $url, 'headers' => $headers];
+        $this->requests[] = ['url' => $url, 'headers' => $headers, 'timeout' => $timeout];
 
         $response = array_shift($this->responses);
 
@@ -57,8 +58,8 @@ final class FakeTransport implements HttpTransportInterface
             throw ThreatIntelException::unavailable('fake transport', 'no queued response');
         }
 
-        if ($response['status'] === -1) {
-            throw ThreatIntelException::unavailable('fake transport', $response['body']);
+        if ($response instanceof ThreatIntelException) {
+            throw $response;
         }
 
         return $response;

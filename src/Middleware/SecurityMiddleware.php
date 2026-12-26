@@ -29,25 +29,25 @@ use Deynekin\PhpShield\Support\PayloadRedactor;
  */
 class SecurityMiddleware
 {
-    public const SEVERITY_LOW = 'low';
+    public const string SEVERITY_LOW = 'low';
 
-    public const SEVERITY_MEDIUM = 'medium';
+    public const string SEVERITY_MEDIUM = 'medium';
 
-    public const SEVERITY_HIGH = 'high';
+    public const string SEVERITY_HIGH = 'high';
 
-    public const SEVERITY_CRITICAL = 'critical';
+    public const string SEVERITY_CRITICAL = 'critical';
 
-    public const BLOCK_TEMPORARY = 'temporary';
+    public const string BLOCK_TEMPORARY = 'temporary';
 
-    public const BLOCK_PERMANENT = 'permanent';
+    public const string BLOCK_PERMANENT = 'permanent';
 
-    private const DEFAULT_BLOCK_DURATION = 3600;
+    private const int DEFAULT_BLOCK_DURATION = 3600;
 
-    private const DEFAULT_MAX_FAILED_ATTEMPTS = 25;
+    private const int DEFAULT_MAX_FAILED_ATTEMPTS = 25;
 
-    private const RETENTION_DAYS = 30;
+    private const int RETENTION_DAYS = 30;
 
-    private const SEVERITY_ORDER = [
+    private const array SEVERITY_ORDER = [
         self::SEVERITY_LOW => 1,
         self::SEVERITY_MEDIUM => 2,
         self::SEVERITY_HIGH => 3,
@@ -105,11 +105,24 @@ class SecurityMiddleware
 
     private function isUnspecifiedAddress(string $range): bool
     {
+        $address = $range;
+        $prefix = null;
+
         if (str_contains($range, '/')) {
-            return false;
+            $parts = explode('/', $range, 2);
+
+            if (count($parts) !== 2) {
+                return true;
+            }
+
+            [$address, $prefix] = $parts;
+
+            if ($prefix === '' || preg_match('/^\d{1,3}$/', $prefix) !== 1) {
+                return true;
+            }
         }
 
-        $packed = @inet_pton(trim($range));
+        $packed = @inet_pton(trim($address));
 
         return $packed !== false && $packed === str_repeat("\0", strlen($packed));
     }
@@ -127,7 +140,7 @@ class SecurityMiddleware
             return true;
         }
 
-        return $this->store->isPermanentlyBlocked($ip) || $this->store->isBlocked($ip);
+        return $this->store->isBlocked($ip);
     }
 
     /**
@@ -294,7 +307,7 @@ class SecurityMiddleware
 
         $multiplier = $this->multipliers()[$this->normalizeSeverity($severity)] ?? 1.0;
 
-        return max(1, (int) round($base * $multiplier));
+        return max(1, (int) round((float) $base * $multiplier));
     }
 
     public function severityRank(string $severity): int
@@ -324,13 +337,27 @@ class SecurityMiddleware
         $configured = $this->config->map('severity_block_multipliers');
 
         foreach ($defaults as $severity => $value) {
-            $candidate = $configured[$severity] ?? null;
-
-            if (is_int($candidate) || is_float($candidate)) {
-                $defaults[$severity] = (float) $candidate;
-            } elseif (is_string($candidate) && is_numeric($candidate)) {
-                $defaults[$severity] = (float) $candidate;
+            if (!array_key_exists($severity, $configured)) {
+                continue;
             }
+
+            $candidate = $configured[$severity];
+
+            if (!is_int($candidate) && !is_float($candidate) && !(is_string($candidate) && is_numeric($candidate))) {
+                throw new ConfigurationException(
+                    "Configuration key 'severity_block_multipliers.{$severity}' must be a positive number."
+                );
+            }
+
+            $multiplier = (float) $candidate;
+
+            if (!is_finite($multiplier) || $multiplier <= 0) {
+                throw new ConfigurationException(
+                    "Configuration key 'severity_block_multipliers.{$severity}' must be a positive number."
+                );
+            }
+
+            $defaults[$severity] = $multiplier;
         }
 
         return $defaults;

@@ -21,7 +21,7 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
     public array $blocks = [];
 
     /**
-     * @var list<array{ip: string, type: string, description: string, severity: string, context: array<string, mixed>}>
+     * @var list<array{ip: string, userId: int|null, type: string, description: string, severity: string, context: array<array-key, mixed>, occurredAt: int}>
      */
     public array $incidents = [];
 
@@ -29,6 +29,11 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
      * @var array<string, int>
      */
     public array $attempts = [];
+
+    /**
+     * @var array<string, int>
+     */
+    public array $attemptTimes = [];
 
     /**
      * @var array<string, array{failures: int, lastFailureAt: int, lockedUntil: int|null}>
@@ -40,6 +45,7 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
      */
     public array $totpCounters = [];
 
+    #[\Override]
     public function isBlocked(string $ip): bool
     {
         $block = $this->blocks[$ip] ?? null;
@@ -47,6 +53,7 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
         return $block !== null && ($block['expiresAt'] === null || $block['expiresAt'] > time());
     }
 
+    #[\Override]
     public function isPermanentlyBlocked(string $ip): bool
     {
         $block = $this->blocks[$ip] ?? null;
@@ -56,6 +63,7 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
             && ($block['expiresAt'] === null || $block['expiresAt'] > time());
     }
 
+    #[\Override]
     public function block(
         string $ip,
         string $reason,
@@ -63,28 +71,43 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
         string $type = 'temporary',
         string $severity = 'medium'
     ): void {
-        if ($type !== 'permanent' && ($durationSeconds === null || $durationSeconds <= 0)) {
-            $durationSeconds = 3600;
+        $expiresAt = null;
+
+        if ($type !== 'permanent') {
+            $duration = $durationSeconds ?? 3600;
+
+            if ($duration <= 0) {
+                $duration = 3600;
+            }
+
+            $expiresAt = time() + $duration;
         }
 
         $this->blocks[$ip] = [
             'type' => $type,
             'severity' => $severity,
             'reason' => $reason,
-            'expiresAt' => $type === 'permanent' || $durationSeconds === null ? null : time() + $durationSeconds,
+            'expiresAt' => $expiresAt,
         ];
     }
 
+    #[\Override]
     public function unblock(string $ip): void
     {
         unset($this->blocks[$ip]);
     }
 
+    #[\Override]
     public function getActiveBlocks(int $limit = 100): array
     {
         $rows = [];
+        $now = time();
 
         foreach ($this->blocks as $ip => $block) {
+            if ($block['expiresAt'] !== null && $block['expiresAt'] <= $now) {
+                continue;
+            }
+
             $rows[] = [
                 'ip_address' => $ip,
                 'block_type' => $block['type'],
@@ -98,6 +121,7 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
         return array_slice($rows, 0, $limit);
     }
 
+    #[\Override]
     public function logIncident(
         string $ip,
         ?int $userId,
@@ -108,19 +132,23 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
     ): void {
         $this->incidents[] = [
             'ip' => $ip,
+            'userId' => $userId,
             'type' => $type,
             'description' => $description,
             'severity' => $severity,
             'context' => $context,
+            'occurredAt' => time(),
         ];
     }
 
+    #[\Override]
     public function countIncidents(string $ip, int $windowSeconds): int
     {
         $count = 0;
+        $since = time() - max(1, $windowSeconds);
 
         foreach ($this->incidents as $incident) {
-            if ($incident['ip'] === $ip) {
+            if ($incident['ip'] === $ip && $incident['occurredAt'] >= $since) {
                 $count++;
             }
         }
@@ -128,28 +156,34 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
         return $count;
     }
 
+    #[\Override]
     public function getRecentIncidents(int $limit = 50): array
     {
         return array_slice(array_reverse($this->incidents), 0, $limit);
     }
 
+    #[\Override]
     public function recordFailedAttempt(string $ip): int
     {
         $this->attempts[$ip] = ($this->attempts[$ip] ?? 0) + 1;
+        $this->attemptTimes[$ip] = time();
 
         return $this->attempts[$ip];
     }
 
+    #[\Override]
     public function getFailedAttempts(string $ip): int
     {
         return $this->attempts[$ip] ?? 0;
     }
 
+    #[\Override]
     public function clearFailedAttempts(string $ip): void
     {
-        unset($this->attempts[$ip]);
+        unset($this->attempts[$ip], $this->attemptTimes[$ip]);
     }
 
+    #[\Override]
     public function recordAdminLoginFailure(string $key, int $windowSeconds): int
     {
         $now = time();
@@ -169,6 +203,7 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
         return $state['failures'];
     }
 
+    #[\Override]
     public function adminLoginLockoutRemaining(string $key): int
     {
         $lockedUntil = $this->adminLogins[$key]['lockedUntil'] ?? null;
@@ -176,6 +211,7 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
         return is_int($lockedUntil) ? max(0, $lockedUntil - time()) : 0;
     }
 
+    #[\Override]
     public function lockAdminLogin(string $key, int $lockoutSeconds): void
     {
         $state = $this->adminLogins[$key] ?? ['failures' => 0, 'lastFailureAt' => time(), 'lockedUntil' => null];
@@ -183,11 +219,13 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
         $this->adminLogins[$key] = $state;
     }
 
+    #[\Override]
     public function clearAdminLoginFailures(string $key): void
     {
         unset($this->adminLogins[$key]);
     }
 
+    #[\Override]
     public function claimTotpCounter(string $secret, int $counter): bool
     {
         $lastUsed = $this->totpCounters[$secret] ?? null;
@@ -201,43 +239,114 @@ final class InMemoryBlockStore implements AdminLoginStoreInterface, BlockStoreIn
         return true;
     }
 
+    #[\Override]
     public function lastUsedTotpCounter(string $secret): ?int
     {
         return $this->totpCounters[$secret] ?? null;
     }
 
+    #[\Override]
     public function cleanup(int $retentionDays = 30): array
     {
+        $now = time();
+        $incidentCutoff = $now - max(1, $retentionDays) * 86400;
         $deleted = [
             'blocks' => 0,
-            'incidents' => count($this->incidents),
-            'attempts' => count($this->attempts),
-            'admin_logins' => count($this->adminLogins),
+            'incidents' => 0,
+            'attempts' => 0,
+            'admin_logins' => 0,
         ];
 
-        $this->incidents = [];
-        $this->attempts = [];
-        $this->adminLogins = [];
+        foreach ($this->blocks as $ip => $block) {
+            if ($block['type'] === 'temporary' && $block['expiresAt'] !== null && $block['expiresAt'] <= $now) {
+                unset($this->blocks[$ip]);
+                $deleted['blocks']++;
+            }
+        }
+
+        $remainingIncidents = [];
+
+        foreach ($this->incidents as $incident) {
+            if ($incident['occurredAt'] < $incidentCutoff) {
+                $deleted['incidents']++;
+            } else {
+                $remainingIncidents[] = $incident;
+            }
+        }
+
+        $this->incidents = $remainingIncidents;
+
+        foreach ($this->attempts as $ip => $attempts) {
+            if (($this->attemptTimes[$ip] ?? 0) < $now - 86400) {
+                unset($this->attempts[$ip], $this->attemptTimes[$ip]);
+                $deleted['attempts']++;
+            }
+        }
+
+        foreach ($this->adminLogins as $key => $state) {
+            $unlocked = $state['lockedUntil'] === null || $state['lockedUntil'] < $now;
+
+            if ($state['lastFailureAt'] < $now - 86400 && $unlocked) {
+                unset($this->adminLogins[$key]);
+                $deleted['admin_logins']++;
+            }
+        }
 
         return $deleted;
     }
 
+    #[\Override]
     public function getStats(): array
     {
+        $now = time();
         $byType = [];
+        $topIps = [];
+        $activeBlocks = 0;
+        $permanentBlocks = 0;
+        $incidents24h = 0;
+        $highSeverity7d = 0;
+
+        foreach ($this->blocks as $block) {
+            if ($block['expiresAt'] !== null && $block['expiresAt'] <= $now) {
+                continue;
+            }
+
+            $activeBlocks++;
+
+            if ($block['type'] === 'permanent') {
+                $permanentBlocks++;
+            }
+        }
 
         foreach ($this->incidents as $incident) {
             $byType[$incident['type']] = ($byType[$incident['type']] ?? 0) + 1;
+            $topIps[$incident['ip']] = ($topIps[$incident['ip']] ?? 0) + 1;
+
+            if ($incident['occurredAt'] >= $now - 86400) {
+                $incidents24h++;
+            }
+
+            if (in_array($incident['severity'], ['high', 'critical'], true) && $incident['occurredAt'] >= $now - 7 * 86400) {
+                $highSeverity7d++;
+            }
+        }
+
+        arsort($topIps);
+
+        $top = [];
+
+        foreach (array_slice($topIps, 0, 10, true) as $ip => $hits) {
+            $top[] = ['ip' => $ip, 'hits' => $hits];
         }
 
         return [
-            'active_blocks' => count($this->blocks),
-            'permanent_blocks' => 0,
-            'incidents_24h' => count($this->incidents),
+            'active_blocks' => $activeBlocks,
+            'permanent_blocks' => $permanentBlocks,
+            'incidents_24h' => $incidents24h,
             'incidents_total' => count($this->incidents),
-            'high_severity_7d' => 0,
+            'high_severity_7d' => $highSeverity7d,
             'by_type' => $byType,
-            'top_ips' => [],
+            'top_ips' => $top,
         ];
     }
 }

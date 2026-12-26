@@ -59,21 +59,23 @@ final class IpReputation
         $provider = $row['provider'] ?? null;
         $fetchedAt = $row['fetched_at'] ?? null;
 
-        if (!is_string($ip) || $ip === '' || !is_string($provider) || !is_int($fetchedAt)) {
+        if (!is_string($ip) || filter_var($ip, FILTER_VALIDATE_IP) === false
+            || !is_string($provider) || !is_int($fetchedAt)
+        ) {
             return null;
         }
 
         return new self(
             ip: $ip,
             provider: $provider,
-            abuseConfidenceScore: is_int($row['score'] ?? null) ? $row['score'] : 0,
-            isWhitelisted: ($row['is_whitelisted'] ?? false) === true,
-            totalReports: is_int($row['total_reports'] ?? null) ? $row['total_reports'] : 0,
-            distinctUsers: is_int($row['distinct_users'] ?? null) ? $row['distinct_users'] : 0,
-            countryCode: is_string($row['country_code'] ?? null) ? $row['country_code'] : '',
-            isp: is_string($row['isp'] ?? null) ? $row['isp'] : '',
-            usageType: is_string($row['usage_type'] ?? null) ? $row['usage_type'] : '',
-            lastReportedAt: is_string($row['last_reported_at'] ?? null) ? $row['last_reported_at'] : '',
+            abuseConfidenceScore: max(0, min(100, self::parseInt($row['score'] ?? null))),
+            isWhitelisted: self::parseBool($row['is_whitelisted'] ?? null),
+            totalReports: max(0, self::parseInt($row['total_reports'] ?? null)),
+            distinctUsers: max(0, self::parseInt($row['distinct_users'] ?? null)),
+            countryCode: self::stringFromMixed($row['country_code'] ?? null),
+            isp: self::stringFromMixed($row['isp'] ?? null),
+            usageType: self::stringFromMixed($row['usage_type'] ?? null),
+            lastReportedAt: self::stringFromMixed($row['last_reported_at'] ?? null),
             fetchedAt: $fetchedAt
         );
     }
@@ -103,8 +105,11 @@ final class IpReputation
      */
     private static function stringValue(array $data, string $key): string
     {
-        $value = $data[$key] ?? null;
+        return self::stringFromMixed($data[$key] ?? null);
+    }
 
+    private static function stringFromMixed(mixed $value): string
+    {
         return is_string($value) ? $value : '';
     }
 
@@ -113,13 +118,29 @@ final class IpReputation
      */
     private static function intValue(array $data, string $key): int
     {
-        $value = $data[$key] ?? null;
+        return self::parseInt($data[$key] ?? null);
+    }
 
+    private static function parseInt(mixed $value): int
+    {
         if (is_int($value)) {
             return $value;
         }
 
-        return is_numeric($value) ? (int) $value : 0;
+        if (is_float($value) && floor($value) === $value && is_finite($value)) {
+            return (int) $value;
+        }
+
+        if (is_string($value) && preg_match('/^\d+$/', $value) === 1) {
+            return (int) $value;
+        }
+
+        return 0;
+    }
+
+    private static function parseBool(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 'true';
     }
 
     /**
@@ -127,8 +148,6 @@ final class IpReputation
      */
     private static function boolValue(array $data, string $key): bool
     {
-        $value = $data[$key] ?? null;
-
-        return $value === true || $value === 1 || $value === 'true';
+        return self::parseBool($data[$key] ?? null);
     }
 }

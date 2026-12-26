@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 
 class RuleFactoryTest extends TestCase
 {
+    #[\Override]
     protected function tearDown(): void
     {
         RuleFactory::reset();
@@ -79,7 +80,6 @@ class RuleFactoryTest extends TestCase
     public function testRejectsUnknownClass(): void
     {
         $this->expectException(ConfigurationException::class);
-        /** @phpstan-ignore-next-line intentionally invalid class */
         RuleFactory::register('custom_test', 'App\\Missing\\Rule');
     }
 }

@@ -20,29 +20,88 @@ use Deynekin\PhpShield\Exception\ConfigurationException;
  */
 class IpResolver
 {
-    private const HEADER_FORWARDED_FOR = 'HTTP_X_FORWARDED_FOR';
-    private const HEADER_REAL_IP = 'HTTP_X_REAL_IP';
-    private const UNKNOWN_IP = '0.0.0.0';
+    private const string HEADER_FORWARDED_FOR = 'HTTP_X_FORWARDED_FOR';
+    private const string HEADER_REAL_IP = 'HTTP_X_REAL_IP';
+    private const string UNKNOWN_IP = '0.0.0.0';
+
+    /**
+     * @var list<string>
+     */
+    private readonly array $trustedProxies;
 
     /**
      * @param list<string> $trustedProxies
      */
-    public function __construct(
-        private readonly array $trustedProxies = []
-    ) {
+    public function __construct(array $trustedProxies = [])
+    {
+        $normalized = [];
+
         foreach ($trustedProxies as $range) {
+            $range = trim($range);
+
             if (!CidrMatcher::isValidRange($range)) {
                 throw new ConfigurationException(
                     "Configuration key 'trusted_proxies' contains an invalid address or CIDR range: '{$range}'."
                 );
             }
 
-            if (CidrMatcher::isWildcardRange($range)) {
+            $canonical = self::canonicalizeRange($range);
+
+            if (CidrMatcher::isWildcardRange($canonical)) {
                 throw new ConfigurationException(
                     "Configuration key 'trusted_proxies' must not contain the catch-all range '{$range}'."
                 );
             }
+
+            $normalized[] = $canonical;
         }
+
+        $this->trustedProxies = $normalized;
+    }
+
+    private static function canonicalizeRange(string $range): string
+    {
+        if (!str_contains($range, '/')) {
+            $packed = @inet_pton($range);
+
+            if ($packed === false) {
+                return $range;
+            }
+
+            $canonical = @inet_ntop($packed);
+
+            return $canonical !== false ? $canonical : $range;
+        }
+
+        $parts = explode('/', $range, 2);
+
+        if (count($parts) !== 2) {
+            return $range;
+        }
+
+        $packed = @inet_pton(trim($parts[0]));
+
+        if ($packed === false) {
+            return $range;
+        }
+
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
+            $bits = (int) $parts[1];
+
+            if ($bits >= 96) {
+                $mapped = @inet_ntop(substr($packed, 12));
+
+                return ($mapped !== false ? $mapped : trim($parts[0])) . '/' . ($bits - 96);
+            }
+
+            throw new ConfigurationException(
+                "Configuration key 'trusted_proxies' contains an IPv4-mapped range shorter than /96: '{$range}'."
+            );
+        }
+
+        $canonical = @inet_ntop($packed);
+
+        return ($canonical !== false ? $canonical : trim($parts[0])) . '/' . trim($parts[1]);
     }
 
     /**
@@ -76,6 +135,8 @@ class IpResolver
         if (trim($raw) === '') {
             return [];
         }
+
+        $chain = [];
 
         foreach (explode(',', $raw) as $part) {
             // Keep malformed and empty entries: they are not trusted hops and
@@ -116,13 +177,15 @@ class IpResolver
      */
     private function read(array $server, string $key): string
     {
-        $value = $server[$key] ?? null;
-
-        if (is_string($value)) {
-            return $value;
+        if (isset($server[$key]) && is_string($server[$key])) {
+            return $server[$key];
         }
 
-        return is_int($value) ? (string) $value : '';
+        if (isset($server[$key]) && is_int($server[$key])) {
+            return (string) $server[$key];
+        }
+
+        return '';
     }
 
     private function isTrustedProxy(string $ip): bool
@@ -147,7 +210,14 @@ class IpResolver
 
     private function normalize(string $ip): string
     {
-        $ip = trim($ip, " \t\n\r\0\x0B\"'[]");
+        $ip = trim($ip);
+
+        // Strip brackets and an optional port from [IPv6]:port entries.
+        if (str_starts_with($ip, '[') && preg_match('/^\[([^\]]+)\](?::\d+)?$/', $ip, $bracketed) === 1) {
+            $ip = $bracketed[1];
+        }
+
+        $ip = trim($ip, " \t\n\r\0\x0B\"'");
 
         // Strip an IPv6 zone identifier, e.g. fe80::1%eth0
         if (str_contains($ip, '%')) {

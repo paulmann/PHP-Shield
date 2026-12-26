@@ -15,9 +15,9 @@ namespace Deynekin\PhpShield\RateLimiting;
  */
 class DatabaseRateLimiter implements RateLimiterInterface, StrictRateLimiterInterface
 {
-    private const TABLE = 'php_shield_rate_counters';
+    private const string TABLE = 'php_shield_rate_counters';
 
-    private const MAX_KEY_LENGTH = 191;
+    private const int MAX_KEY_LENGTH = 191;
 
     public function __construct(
         private readonly \mysqli $db,
@@ -28,6 +28,7 @@ class DatabaseRateLimiter implements RateLimiterInterface, StrictRateLimiterInte
         }
     }
 
+    #[\Override]
     public function allow(string $key, int $limit, int $windowSeconds): bool
     {
         try {
@@ -40,6 +41,7 @@ class DatabaseRateLimiter implements RateLimiterInterface, StrictRateLimiterInte
         }
     }
 
+    #[\Override]
     public function allowStrict(string $key, int $limit, int $windowSeconds): bool
     {
         return $this->consume($key, $limit, $windowSeconds);
@@ -63,10 +65,11 @@ class DatabaseRateLimiter implements RateLimiterInterface, StrictRateLimiterInte
             $previous,
             $windowSeconds,
             $now - $windowStart,
-            max(1, $limit)
+            $limit
         );
     }
 
+    #[\Override]
     public function getRemaining(string $key, int $limit, int $windowSeconds): int
     {
         $windowSeconds = max(1, $windowSeconds);
@@ -88,7 +91,7 @@ class DatabaseRateLimiter implements RateLimiterInterface, StrictRateLimiterInte
             $previous,
             $windowSeconds,
             $now - $windowStart,
-            max(1, $limit)
+            $limit
         );
     }
 
@@ -109,11 +112,17 @@ class DatabaseRateLimiter implements RateLimiterInterface, StrictRateLimiterInte
             }
 
             $stmt->bind_param('i', $cutoff);
-            $stmt->execute();
-            $deleted = (int) $stmt->affected_rows;
+
+            if (!$stmt->execute()) {
+                $stmt->close();
+
+                return 0;
+            }
+
+            $deleted = max(0, (int) $stmt->affected_rows);
             $stmt->close();
 
-            return max(0, $deleted);
+            return $deleted;
         } catch (\mysqli_sql_exception $exception) {
             error_log('PHP-Shield DatabaseRateLimiter: ' . $exception->getMessage());
 
@@ -135,7 +144,12 @@ class DatabaseRateLimiter implements RateLimiterInterface, StrictRateLimiterInte
             }
 
             $stmt->bind_param('si', $bucketKey, $windowStart);
-            $stmt->execute();
+
+            if (!$stmt->execute()) {
+                $stmt->close();
+                throw new \RuntimeException('Rate counter write failed.');
+            }
+
             $stmt->close();
         } catch (\mysqli_sql_exception $exception) {
             throw new \RuntimeException('Rate counter write failed: ' . $exception->getMessage(), 0, $exception);
@@ -154,26 +168,25 @@ class DatabaseRateLimiter implements RateLimiterInterface, StrictRateLimiterInte
             }
 
             $stmt->bind_param('si', $bucketKey, $windowStart);
-            $stmt->execute();
-            $result = $stmt->get_result();
 
-            if (!$result instanceof \mysqli_result) {
+            if (!$stmt->execute()) {
                 $stmt->close();
-                throw new \RuntimeException('Rate counter lookup returned no result.');
+                throw new \RuntimeException('Rate counter lookup failed.');
             }
 
-            $row = $result->fetch_assoc();
+            $stmt->bind_result($hits);
+            $fetched = $stmt->fetch();
             $stmt->close();
 
-            if (!is_array($row)) {
+            if (!$fetched) {
                 return 0;
             }
 
-            if (!isset($row['hits']) || !is_numeric($row['hits'])) {
+            if (!is_int($hits) && !is_numeric($hits)) {
                 throw new \RuntimeException('Rate counter row is malformed.');
             }
 
-            return (int) $row['hits'];
+            return (int) $hits;
         } catch (\mysqli_sql_exception $exception) {
             throw new \RuntimeException('Rate counter read failed: ' . $exception->getMessage(), 0, $exception);
         }
@@ -186,7 +199,7 @@ class DatabaseRateLimiter implements RateLimiterInterface, StrictRateLimiterInte
 
     private function storageKey(string $key): string
     {
-        return strlen($key) > self::MAX_KEY_LENGTH ? 'h:' . sha1($key) : $key;
+        return strlen($key) > self::MAX_KEY_LENGTH ? 'h:' . hash('sha256', $key) : $key;
     }
 
     private function ensureTable(): void

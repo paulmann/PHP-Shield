@@ -1,4 +1,5 @@
 # Configuration reference
+**English** · [Русский](02-Configuration.ru.md) · [Deutsch](02-Configuration.de.md) · [Español](02-Configuration.es.md) · [中文](02-Configuration.zh.md) · [हिन्दी](02-Configuration.hi.md)
 
 `../config/default.php` is the annotated reference; every default below is quoted from it. Read
 configuration through `Support\Config` — a wrong type, an unknown mode or an unknown rule name raises

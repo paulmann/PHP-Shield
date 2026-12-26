@@ -8,10 +8,16 @@
 
 declare(strict_types=1);
 
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit(1);
+}
+
 require __DIR__ . '/../vendor/autoload.php';
 
 use Deynekin\PhpShield\Detection\RuleFeed;
 use Deynekin\PhpShield\Exception\ConfigurationException;
+use Deynekin\PhpShield\Support\Config;
 use Deynekin\PhpShield\Support\ConfigPath;
 
 $projectRoot = dirname(__DIR__);
@@ -28,10 +34,11 @@ try {
     exit(2);
 }
 
-$config = require $configPath;
-
-if (!is_array($config)) {
-    $config = [];
+try {
+    $config = Config::fromFile($configPath);
+} catch (Throwable $exception) {
+    fwrite(STDERR, 'Configuration file failed to load: ' . $exception->getMessage() . "\n");
+    exit(2);
 }
 
 try {

@@ -53,12 +53,14 @@ return [
     'max_failed_attempts' => 25,
 
     // Block lifetime per severity = block_duration × multiplier.
-    // A permanent block is never automatic — use the admin or blockPermanently().
+    // With the default block_duration above, the lifetimes are 30 min, 1 h,
+    // 4 h and 12 h. A permanent block is never automatic — use the admin or
+    // blockPermanently().
     'severity_block_multipliers' => [
-        'low' => 0.5,      // 30 min
-        'medium' => 1.0,   // 1 h
-        'high' => 4.0,     // 4 h
-        'critical' => 12.0 // 12 h
+        'low' => 0.5,
+        'medium' => 1.0,
+        'high' => 4.0,
+        'critical' => 12.0
     ],
 
     // Create the tables on first use. Set to false in production and apply
@@ -69,6 +71,8 @@ return [
     // Loopback only by default. Add your office/monitoring ranges explicitly:
     // every address listed here bypasses all checks. Invalid entries and
     // catch-all ranges (0.0.0.0, 0.0.0.0/0, ::/0) are rejected at construction.
+    // Behind a local reverse proxy every visitor appears as 127.0.0.1: set
+    // trusted_proxies and remove loopback from trusted_ips there.
     'trusted_ips' => [
         '127.0.0.1',
         '::1'

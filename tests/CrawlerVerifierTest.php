@@ -82,4 +82,25 @@ class CrawlerVerifierTest extends TestCase
         $this->assertSame(1, $resolver->reverseCalls);
         $this->assertSame(1, $resolver->forwardCalls);
     }
+
+    public function testTelegramBotLikeTwitterBotIsIdentifiedAsTelegram(): void
+    {
+        $verifier = new CrawlerVerifier(new FakeDnsResolver());
+
+        $identity = $verifier->identify('TelegramBot (like TwitterBot)');
+
+        $this->assertSame('telegrambot', $identity['name'] ?? null);
+    }
+
+    public function testGoogleusercontentDomainDoesNotConfirmGooglebot(): void
+    {
+        $ip = '66.249.66.1';
+        $resolver = new FakeDnsResolver(
+            [$ip => 'crawl-1.googleusercontent.com'],
+            ['crawl-1.googleusercontent.com' => [$ip]]
+        );
+        $verifier = new CrawlerVerifier($resolver);
+
+        $this->assertFalse($verifier->verify($ip, 'Googlebot/2.1'));
+    }
 }

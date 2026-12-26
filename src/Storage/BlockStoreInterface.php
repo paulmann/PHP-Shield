@@ -19,6 +19,9 @@ interface BlockStoreInterface
     /**
      * @param 'temporary'|'permanent' $type
      * @param string $severity one of: low, medium, high, critical
+     * @param int|null $durationSeconds TTL in seconds for a temporary block;
+     *     null or a non-positive value falls back to the implementation default
+     *     (3600 seconds). Ignored for permanent blocks.
      */
     public function block(
         string $ip,
@@ -36,6 +39,7 @@ interface BlockStoreInterface
     public function getActiveBlocks(int $limit = 100): array;
 
     /**
+     * @param string $severity one of: low, medium, high, critical (unknown values fall back to medium)
      * @param array<array-key, mixed> $context
      */
     public function logIncident(

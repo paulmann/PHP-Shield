@@ -15,6 +15,7 @@ use Deynekin\PhpShield\Admin\AdminDashboard;
 use Deynekin\PhpShield\Exception\ConfigurationException;
 use Deynekin\PhpShield\RateLimiting\DatabaseRateLimiter;
 use Deynekin\PhpShield\Storage\MysqlBlockStore;
+use Deynekin\PhpShield\Support\Config;
 use Deynekin\PhpShield\Support\ConfigPath;
 use Deynekin\PhpShield\Support\SecurityHeaders;
 use Deynekin\PhpShield\ThreatIntel\BreachedPasswordChecker;
@@ -25,6 +26,7 @@ require_once __DIR__ . '/../../vendor/autoload.php';
 
 SecurityHeaders::send([
     'Content-Security-Policy' => "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
 ]);
 
 $projectRoot = dirname(__DIR__, 2);
@@ -43,19 +45,32 @@ try {
     exit('Configuration path rejected.');
 }
 
-$config = require $configFile;
-
-if (!is_array($config)) {
-    $config = [];
+try {
+    $config = Config::fromFile($configFile);
+} catch (Throwable $exception) {
+    error_log('PHP-Shield admin: configuration failed to load: ' . $exception->getMessage());
+    http_response_code(500);
+    header('Content-Type: text/plain; charset=utf-8');
+    exit('Invalid configuration.');
 }
 
 $autoMigrate = filter_var($config['auto_migrate'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
 // IP allowlist (admin.allowed_ips). Empty list = disabled. Checked before the
 // database is touched, so a stranger cannot even open a connection.
-$access = new AdminAccess($config);
+try {
+    $access = new AdminAccess($config);
+} catch (ConfigurationException $exception) {
+    error_log('PHP-Shield admin: invalid configuration: ' . $exception->getMessage());
+    http_response_code(500);
+    header('Content-Type: text/plain; charset=utf-8');
+    exit('Invalid configuration.');
+}
 
-if (!$access->allowsRequest($_SERVER)) {
+/** @var array<string, mixed> $serverData */
+$serverData = $_SERVER;
+
+if (!$access->allowsRequest($serverData)) {
     http_response_code(403);
     header('Content-Type: text/plain; charset=utf-8');
     exit('Forbidden.');
@@ -90,21 +105,35 @@ try {
 
 $store = new MysqlBlockStore($mysqli, $autoMigrate);
 $limiter = new DatabaseRateLimiter($mysqli, $autoMigrate);
-$clientIp = $access->clientIp($_SERVER);
+$clientIp = $access->clientIp($serverData);
 $breachedPasswordChecker = null;
+/** @var mixed $adminConfig */
+$adminConfig = $config['admin'] ?? null;
+$rejectBreachedPasswords = is_array($adminConfig)
+    && filter_var($adminConfig['reject_breached_passwords'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
-if (filter_var($config['admin']['reject_breached_passwords'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+if ($rejectBreachedPasswords) {
     $breachedPasswordChecker = new BreachedPasswordChecker(
         new CurlTransport(),
         new MysqlReputationCache($mysqli, $autoMigrate)
     );
 }
 
-$dashboard = new AdminDashboard($store, $config, null, $limiter, $clientIp, $breachedPasswordChecker);
+try {
+    $dashboard = new AdminDashboard($store, $config, null, $limiter, $clientIp, $breachedPasswordChecker);
+} catch (ConfigurationException $exception) {
+    error_log('PHP-Shield admin: invalid configuration: ' . $exception->getMessage());
+    http_response_code(500);
+    header('Content-Type: text/plain; charset=utf-8');
+    exit('Invalid configuration.');
+}
 
-$self = AdminDashboard::safeRedirectPath((string) ($_SERVER['REQUEST_URI'] ?? ''));
+$requestUri = isset($serverData['REQUEST_URI']) && is_string($serverData['REQUEST_URI']) ? $serverData['REQUEST_URI'] : '';
+$self = AdminDashboard::safeRedirectPath($requestUri);
 
-$method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
+$method = isset($serverData['REQUEST_METHOD']) && is_string($serverData['REQUEST_METHOD'])
+    ? $serverData['REQUEST_METHOD']
+    : 'GET';
 $action = isset($_POST['action']) && is_string($_POST['action']) ? $_POST['action'] : '';
 $token = isset($_POST['csrf_token']) && is_string($_POST['csrf_token']) ? $_POST['csrf_token'] : null;
 
@@ -163,14 +192,28 @@ if ($method === 'POST' && $action !== '') {
         $dashboard->logout();
         header('Location: ' . $self, true, 303);
         exit;
-    } elseif ($action === 'block' || $action === 'unblock') {
-        $ip = isset($_POST['ip']) && is_string($_POST['ip']) ? $_POST['ip'] : '';
+} elseif ($action === 'block' || $action === 'unblock') {
+    $ip = isset($_POST['ip']) && is_string($_POST['ip']) ? trim($_POST['ip']) : '';
+    $packedIp = @inet_pton($ip);
 
-        if ($action === 'unblock') {
+    if ($packedIp !== false) {
+        if (strlen($packedIp) === 16 && substr($packedIp, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
+            $packedIp = substr($packedIp, 12);
+        }
+
+        $canonicalIp = @inet_ntop($packedIp);
+
+        if ($canonicalIp !== false) {
+            $ip = $canonicalIp;
+        }
+    }
+
+    if ($action === 'unblock') {
             $done = $dashboard->unblockIp($ip);
         } else {
             $reason = isset($_POST['reason']) && is_string($_POST['reason']) ? $_POST['reason'] : 'Manual block';
-            $duration = isset($_POST['duration']) ? (int) $_POST['duration'] : 3600;
+            $durationRaw = $_POST['duration'] ?? null;
+            $duration = is_string($durationRaw) && is_numeric($durationRaw) ? (int) $durationRaw : 3600;
             $type = isset($_POST['type']) && is_string($_POST['type']) ? $_POST['type'] : 'temporary';
             $done = $dashboard->blockIp($ip, $reason, $duration, $type);
         }
@@ -195,6 +238,15 @@ $csrf = $dashboard->csrfToken();
 
 $esc = static function (string $value): string {
     return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+};
+$intStat = static function (mixed $value): int {
+    return is_int($value) ? $value : (is_numeric($value) ? (int) $value : 0);
+};
+$strStat = static function (mixed $value, string $default): string {
+    return is_string($value) && $value !== '' ? $value : $default;
+};
+$textValue = static function (mixed $value, string $default = ''): string {
+    return is_string($value) ? $value : $default;
 };
 ?>
 <!DOCTYPE html>
@@ -227,6 +279,7 @@ $esc = static function (string $value): string {
         .alert { padding: .75rem 1rem; border-radius: 8px; margin: 1rem 0; }
         .alert-error { background: #fff5f5; color: #9b2c2c; border: 1px solid #feb2b2; }
         .alert-notice { background: #f0fff4; color: #22543d; border: 1px solid #9ae6b4; }
+        .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
     </style>
 </head>
 <body>
@@ -250,10 +303,13 @@ $esc = static function (string $value): string {
         <form method="post">
             <input type="hidden" name="action" value="login">
             <input type="hidden" name="csrf_token" value="<?= $esc($csrf) ?>">
-            <input type="text" name="username" placeholder="Username" required autofocus autocomplete="username">
-            <input type="password" name="password" placeholder="Password" required autocomplete="current-password">
+            <label class="sr-only" for="login-username">Username</label>
+            <input id="login-username" type="text" name="username" placeholder="Username" required autocomplete="username">
+            <label class="sr-only" for="login-password">Password</label>
+            <input id="login-password" type="password" name="password" placeholder="Password" required autocomplete="current-password">
             <?php if ($totpEnabled): ?>
-                <input type="text" name="totp_code" placeholder="Authenticator code" required inputmode="numeric"
+                <label class="sr-only" for="login-totp">Authenticator code</label>
+                <input id="login-totp" type="text" name="totp_code" placeholder="Authenticator code" required inputmode="numeric"
                        pattern="[0-9]{6}" autocomplete="one-time-code">
             <?php endif; ?>
             <button class="btn btn-primary" type="submit">Login</button>
@@ -268,12 +324,12 @@ $esc = static function (string $value): string {
         </form>
 
         <div class="stats">
-            <div class="stat"><strong>Active Blocks</strong><span><?= (int) ($stats['active_blocks'] ?? 0) ?></span></div>
-            <div class="stat"><strong>Permanent</strong><span><?= (int) ($stats['permanent_blocks'] ?? 0) ?></span></div>
-            <div class="stat"><strong>Incidents (24h)</strong><span><?= (int) ($stats['incidents_24h'] ?? 0) ?></span></div>
-            <div class="stat"><strong>High Severity (7d)</strong><span><?= (int) ($stats['high_severity_7d'] ?? 0) ?></span></div>
-            <div class="stat"><strong>Mode</strong><span><?= $esc((string) ($stats['mode'] ?? 'monitor')) ?></span></div>
-            <div class="stat"><strong>Rate Limiter</strong><span><?= $esc((string) ($stats['rate_limiter'] ?? 'database')) ?></span></div>
+            <div class="stat"><strong>Active Blocks</strong><span><?= $intStat($stats['active_blocks'] ?? 0) ?></span></div>
+            <div class="stat"><strong>Permanent</strong><span><?= $intStat($stats['permanent_blocks'] ?? 0) ?></span></div>
+            <div class="stat"><strong>Incidents (24h)</strong><span><?= $intStat($stats['incidents_24h'] ?? 0) ?></span></div>
+            <div class="stat"><strong>High Severity (7d)</strong><span><?= $intStat($stats['high_severity_7d'] ?? 0) ?></span></div>
+            <div class="stat"><strong>Mode</strong><span><?= $esc($strStat($stats['mode'] ?? null, 'monitor')) ?></span></div>
+            <div class="stat"><strong>Rate Limiter</strong><span><?= $esc($strStat($stats['rate_limiter'] ?? null, 'database')) ?></span></div>
         </div>
 
         <div class="manual-block">
@@ -281,10 +337,14 @@ $esc = static function (string $value): string {
             <form method="post">
                 <input type="hidden" name="action" value="block">
                 <input type="hidden" name="csrf_token" value="<?= $esc($csrf) ?>">
-                <input type="text" name="ip" placeholder="IP address" required pattern="^[0-9a-fA-F:.]+$">
-                <input type="text" name="reason" placeholder="Reason" value="Manual block">
-                <input type="number" name="duration" value="3600" min="0" style="width:100px"> sec
-                <select name="type">
+                <label class="sr-only" for="block-ip">IP address</label>
+                <input id="block-ip" type="text" name="ip" placeholder="IP address" required pattern="^[0-9a-fA-F:.]+$">
+                <label class="sr-only" for="block-reason">Reason</label>
+                <input id="block-reason" type="text" name="reason" placeholder="Reason" value="Manual block">
+                <label class="sr-only" for="block-duration">Duration in seconds</label>
+                <input id="block-duration" type="number" name="duration" value="3600" min="0" style="width:100px"> sec
+                <label class="sr-only" for="block-type">Block type</label>
+                <select id="block-type" name="type">
                     <option value="temporary">Temporary</option>
                     <option value="permanent">Permanent</option>
                 </select>
@@ -309,24 +369,17 @@ $esc = static function (string $value): string {
                 </thead>
                 <tbody>
                     <?php foreach ($blocks as $block): ?>
-                        <?php
-                        $rowIp = is_string($block['ip_address'] ?? null) ? $block['ip_address'] : '';
-                        $rowType = is_string($block['block_type'] ?? null) ? $block['block_type'] : '';
-                        $rowReason = is_string($block['reason'] ?? null) ? $block['reason'] : '';
-                        $rowExpires = is_string($block['expires_at'] ?? null) ? $block['expires_at'] : 'Never';
-                        $rowCreated = is_string($block['created_at'] ?? null) ? $block['created_at'] : '';
-                        ?>
                         <tr>
-                            <td><code><?= $esc($rowIp) ?></code></td>
-                            <td><?= $esc($rowType) ?></td>
-                            <td><?= $esc($rowReason) ?></td>
-                            <td><?= $esc($rowExpires) ?></td>
-                            <td><?= $esc($rowCreated) ?></td>
+                            <td><code><?= $esc($textValue($block['ip_address'] ?? null)) ?></code></td>
+                            <td><?= $esc($textValue($block['block_type'] ?? null)) ?></td>
+                            <td><?= $esc($textValue($block['reason'] ?? null)) ?></td>
+                            <td><?= $esc($textValue($block['expires_at'] ?? null, 'Never')) ?></td>
+                            <td><?= $esc($textValue($block['created_at'] ?? null)) ?></td>
                             <td>
                                 <form method="post" class="inline">
                                     <input type="hidden" name="action" value="unblock">
                                     <input type="hidden" name="csrf_token" value="<?= $esc($csrf) ?>">
-                                    <input type="hidden" name="ip" value="<?= $esc($rowIp) ?>">
+                                    <input type="hidden" name="ip" value="<?= $esc($textValue($block['ip_address'] ?? null)) ?>">
                                     <button class="btn btn-danger" type="submit">Unblock</button>
                                 </form>
                             </td>
@@ -351,17 +404,11 @@ $esc = static function (string $value): string {
                 </thead>
                 <tbody>
                     <?php foreach ($auditLog as $entry): ?>
-                        <?php
-                        $entryType = $entry['incident_type'] ?? $entry['type'] ?? '';
-                        $entryIp = $entry['ip_address'] ?? $entry['ip'] ?? '';
-                        $entryTime = $entry['occurred_at'] ?? '';
-                        $entryDescription = $entry['description'] ?? '';
-                        ?>
                         <tr>
-                            <td><?= $esc(is_string($entryTime) ? $entryTime : '') ?></td>
-                            <td><code><?= $esc(is_string($entryIp) ? $entryIp : '') ?></code></td>
-                            <td><?= $esc(is_string($entryType) ? $entryType : '') ?></td>
-                            <td><?= $esc(is_string($entryDescription) ? $entryDescription : '') ?></td>
+                            <td><?= $esc($textValue($entry['occurred_at'] ?? null)) ?></td>
+                            <td><code><?= $esc($textValue($entry['ip_address'] ?? ($entry['ip'] ?? null))) ?></code></td>
+                            <td><?= $esc($textValue($entry['incident_type'] ?? ($entry['type'] ?? null))) ?></td>
+                            <td><?= $esc($textValue($entry['description'] ?? null)) ?></td>
                         </tr>
                     <?php endforeach; ?>
                 </tbody>

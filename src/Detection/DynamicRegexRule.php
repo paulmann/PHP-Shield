@@ -16,18 +16,22 @@ final class DynamicRegexRule extends AbstractRule
         private readonly int $score,
         private readonly string $description
     ) {
+        parent::__construct();
     }
 
+    #[\Override]
     public function getName(): string
     {
         return $this->name;
     }
 
+    #[\Override]
     public function getCategory(): string
     {
         return $this->category;
     }
 
+    #[\Override]
     public function check(string $value, string $fieldName): array
     {
         return $this->match($this->pattern, $value, $fieldName, $this->score, $this->description);
@@ -63,17 +67,29 @@ final class DynamicRegexRule extends AbstractRule
             throw new ConfigurationException('Rule feed entry has an invalid name.');
         }
 
-        if (!is_string($pattern) || strlen($pattern) < 2 || strlen($pattern) > 1000) {
+        if (!is_string($pattern) || strlen($pattern) < 3 || strlen($pattern) > 1000) {
             throw new ConfigurationException('Rule feed entry has an invalid pattern.');
         }
 
-        try {
-            $valid = @preg_match($pattern, '');
-        } catch (Throwable) {
-            $valid = false;
+        $delimiter = substr($pattern, 0, 1);
+        $closing = match ($delimiter) {
+            '(' => ')',
+            '[' => ']',
+            '{' => '}',
+            '<' => '>',
+            default => $delimiter,
+        };
+        $lastDelimiter = strrpos($pattern, $closing);
+
+        if ($lastDelimiter === false || $lastDelimiter <= 1) {
+            throw new ConfigurationException('Rule feed entry has an empty or malformed pattern.');
         }
 
-        if ($valid === false) {
+        if (self::hasNestedQuantifier(substr($pattern, 1, $lastDelimiter - 1))) {
+            throw new ConfigurationException('Rule feed entry has a potentially unsafe PCRE pattern.');
+        }
+
+        if (!self::isValidPattern($pattern)) {
             throw new ConfigurationException('Rule feed entry has an invalid PCRE pattern.');
         }
 
@@ -90,5 +106,23 @@ final class DynamicRegexRule extends AbstractRule
         }
 
         return new self($name, $pattern, $category, $score, trim($description));
+    }
+
+    private static function isValidPattern(string $pattern): bool
+    {
+        if ($pattern === '') {
+            return false;
+        }
+
+        try {
+            return @preg_match($pattern, '') !== false;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    private static function hasNestedQuantifier(string $body): bool
+    {
+        return preg_match('/\([^()]{0,200}[*+][^()]{0,200}\)\s*[*+]/', $body) === 1;
     }
 }

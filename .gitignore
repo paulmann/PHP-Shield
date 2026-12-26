@@ -15,6 +15,9 @@ Thumbs.db
 /public/admin/config.php
 /storage/
 .ragraf/
+.tmp/
+/.tmp
+.scannerwork/
 .zwork/
 .ghagent/
 .gigatool/
