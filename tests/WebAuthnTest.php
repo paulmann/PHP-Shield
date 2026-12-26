@@ -16,8 +16,13 @@ class WebAuthnTest extends TestCase
             'curve_name' => 'prime256v1',
         ];
         $certLocations = openssl_get_cert_locations();
-        $caFile = $certLocations['ini_cafile'] ?? null;
-        $opensslConfig = is_string($caFile) && $caFile !== ''
+        $caFile = '';
+
+        if (isset($certLocations['ini_cafile']) && is_string($certLocations['ini_cafile'])) {
+            $caFile = $certLocations['ini_cafile'];
+        }
+
+        $opensslConfig = $caFile !== ''
             ? dirname($caFile) . DIRECTORY_SEPARATOR . 'openssl.cnf'
             : '';
 
